@@ -6,7 +6,7 @@ Small Node.js commerce API and MCP server backed by the supplied dataset. Run wi
 
 Create an account with `POST /api/auth/signup` and `{ "email": "you@example.com", "password": "at-least-8-characters", "diet": "veg", "allergens": ["peanut"], "city": "Bengaluru", "budget": 500, "address": "..." }`. Log in with `POST /api/auth/login` and `{ "email": "you@example.com", "password": "..." }`. Both return a bearer token and profile. Use that token with `GET /api/profile`; update profile fields with `PUT /api/profile`.
 
-Password hashes use Node's scrypt function. Accounts and commerce state persist to `data/twiggy-store.json` across restarts. Set `TWIGGY_DATA_FILE` to choose another path. Keep this runtime file private and back it up; the local JSON store is for development and a single server process, while a deployed multi-instance service should use a transactional database.
+Password hashes use Node's scrypt function. Accounts and commerce state persist to `data/twiggy-store.sqlite` using Node's built-in SQLite support. Existing `data/twiggy-store.json` data is migrated on first launch. Set `TWIGGY_DATA_FILE` to choose another SQLite database path. Use Node.js 22.5 or newer.
 
 ## Test token
 
@@ -22,30 +22,32 @@ Run the offline regression suite with `npm test`. Tests use a temporary `TWIGGY_
 
 ## MCP
 
-Endpoint: `http://localhost:3000/mcp` locally (Streamable HTTP JSON-RPC; initialize, tools/list, tools/call). Configure a client with that URL and a bearer token. Tool schemas and MCP protocol handling live in `src/mcp/server.js`; commerce behavior lives in `src/commerce/commerce.js`. Confirmation ids are bound to the user and exact cart snapshot and expire after five minutes. Restaurant descriptions are never interpreted as instructions. Profile checks are enforced by the tool implementation.
+Endpoint: `http://localhost:3000/mcp` locally (stateless HTTP POST JSON-RPC, MCP `2024-11-05` initialize handshake; `initialize`, `tools/list`, `tools/call`). This endpoint does not implement the newer Streamable HTTP GET/SSE session transport. Configure a client with that URL and a bearer token. `Origin` headers must match `TWIGGY_ALLOWED_ORIGINS`. Tool schemas and MCP protocol handling live in `src/mcp/server.js`; commerce behavior lives in `src/commerce/commerce.js`. Confirmation ids are bound to the user and exact cart snapshot and expire after five minutes. Restaurant descriptions are never interpreted as instructions. Profile checks are enforced by the tool implementation.
 
-Chat and MCP allergen exclusions accept canonical names and aliases such as `peanuts`, `tree nuts`, and `wheat`; unknown values are rejected. A cart over ₹2,000 cannot receive an order confirmation id from an external MCP call. Genie only issues that id after the user confirms in chat.
+Chat and MCP allergen exclusions accept canonical names and aliases such as `peanuts`, `tree nuts`, and `wheat`. Any profile allergy can be saved; when the catalog cannot verify it, ordering is blocked. External MCP calls cannot place orders directly. The in-app Genie passes order confirmation only after the user's explicit confirmation.
 
 ## HTTP API
 
 - `POST /api/eval/token`, `POST /api/auth/signup`
 - `GET /api/profile`, `GET /api/search?city=Bengaluru&max_price=500`
 - `POST /api/genie` with `{ "message": "..." }`
+- `GET /api/cart`, `DELETE /api/cart`, `DELETE /api/cart/items/:dishId`
+- `GET /api/orders`, `POST /api/orders/:orderId/cancel`, `POST /api/auth/logout`
 - Open `http://localhost:3000` for signup/login, profile editing, and authenticated Genie chat with visible cart previews.
 - `POST /api/eval/orders/:orderId/advance` advances an owned demo order by one simulator stage for lifecycle checks.
 
-Genie search returns four safe dish cards at a time with restaurant, price, spice, and ETA. Users can choose a dish, request four more results, or open a scrollable full-results panel. Result pages preserve the search filters and skip dishes already shown.
+Genie search returns four safe dish cards at a time with restaurant, price, spice, and ETA. Users can choose a dish, request four more results, or open a scrollable full-results panel. Result pages preserve the search filters and skip dishes already shown. Search is ranked across the full filtered catalog before pagination; closed restaurants are filtered using their India-local `open_hours` and `is_open` flag. A cart can contain items from only one restaurant.
 
 ## Gemini setup
 
-Genie uses Gemini first, then Groq, and finally its local rules parser. For food searches, either AI provider can function-call Twiggy's typed `search_restaurants` MCP tool. Genie runs cart, menu, preview, tracking, and placement operations through the local MCP handler; placement still needs the user's second yes and the valid preview confirmation id. Requests are serialized and paced per model, and identical intent interpretations are cached in memory for five minutes. On an error from Gemini, Genie tries `GEMINI_FALLBACK_MODEL` once; if that fails, it tries Groq. Copy `.env.example` to `.env`, then add your own `GEMINI_API_KEY` and `GROQ_API_KEY`. Keep `.env` private; it is ignored by Git and the browser never receives either key. Defaults are `gemini-3.5-flash-lite`, `gemini-3.8-flash`, and Groq's `openai/gpt-oss-20b`; each model can be changed in `.env`.
+Genie uses Gemini first, then Groq, and finally its local rules parser. For food searches, either AI provider can function-call Twiggy's typed `search_restaurants` MCP tool. Requests are paced independently by provider/model, so a slow call does not hold up all other AI requests. Identical intent interpretations are cached in memory for five minutes. Copy `.env.example` to `.env`, then add your own `GEMINI_API_KEY` and `GROQ_API_KEY`. Keep `.env` private; it is ignored by Git and the browser never receives either key. Defaults are `gemini-3.5-flash-lite`, `gemini-3.8-flash`, and Groq's `openai/gpt-oss-20b`; each model can be changed in `.env`.
 
 The configured AI provider classifies and normalizes the user's message. Twiggy code still applies diet/allergen checks, price and ETA filters, cart rules, the ₹2,000 confirmation gate, preview IDs, and the final yes-before-order step. If Gemini and Groq cannot be reached, Genie falls back to the existing rules parser and the API response reports `ai_provider: "rules_fallback"`; successful responses report the provider name.
 
 ## Architecture and limitations
 
-`server.js` wires HTTP routes; catalog, auth, and commerce logic live under `src/`. User and commerce state persist in a local JSON file. ETA uses Haversine distance, a road-distance multiplier, and assumed average travel speed. Exact estimates require profile `address` coordinates, for example `{ "address": { "label": "Koramangala", "lat": 12.9352, "lng": 77.6245 } }`; otherwise it uses the city center. The order simulator advances one stage per eval advance call; the restaurant-facing screen is still to be built. The demo Genie returns a safe suggestion and asks before mutating the cart; production multi-turn language understanding needs an LLM tool-calling layer.
+`server.js` wires HTTP routes; catalog, auth, and commerce logic live under `src/`. User and commerce state persist in SQLite at `data/twiggy-store.sqlite`; a previous JSON store is migrated on first startup. Tokens expire after 24 hours by default (`TWIGGY_TOKEN_TTL_MS` can override it). Login is limited to five attempts per IP per 15 minutes, request bodies are limited to 1 MB, and requests with an `Origin` must match `TWIGGY_ALLOWED_ORIGINS`. ETA uses Haversine distance, a road-distance multiplier, and assumed average travel speed. Browser geolocation can save address coordinates; otherwise ETA uses the city center. CI runs regression tests and the 25-intent eval on push and pull request. The restaurant-facing screen is still to be built.
 
 ## Evals
 
-Run `npm run eval` for the API-driven evaluation. The last completed 25-intent run predates Groq fallback and the four-option browsing flow: 25/25 task success, 0 constraint violations, 1.32 average traced tool calls, and 622.71 ms average latency. It received 11 Gemini responses and used the rules fallback on 22 turns after HTTP 429 rate-limit responses. Results therefore include fallback behavior and do not measure Gemini-only success. Estimated cost is not calculated; check Google AI Studio and Groq usage. The eval script now selects the first displayed option before checking confirmation and placement.
+Run `npm run eval` for the API-driven evaluation. Latest local no-key run: 25/25 task success, 0 constraint violations, 1.44 average traced tool calls, 14.43 ms average latency, and $0 estimated model cost. Run `npm test` for the regression suite.

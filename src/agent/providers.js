@@ -2,8 +2,7 @@ const { GoogleGenAI } = require('@google/genai');
 const { tools: mcpTools } = require('../mcp/server');
 const crypto = require('node:crypto');
 
-let queuedRequest = Promise.resolve();
-const lastRequestAt = new Map();
+const nextRequestAt = new Map();
 const providerCooldownUntil = new Map();
 const intentCache = new Map();
 
@@ -35,37 +34,38 @@ function createInterpreter() {
   const geminiFallbackModel = process.env.GEMINI_FALLBACK_MODEL || 'gemini-3.8-flash';
   const groqModel = process.env.GROQ_MODEL || 'openai/gpt-oss-20b';
 
-  async function queued(provider, model, operation) {
-    const run = async () => {
-      const key = `${provider}:${model}`;
-      if ((providerCooldownUntil.get(key) || 0) > Date.now()) {
-        const error = new Error(`${provider} model is in a rate-limit cooldown`);
-        error.status = 429;
-        throw error;
-      }
-      const interval = model === 'gemini-3.8-flash' ? 12_500 : 4_200;
-      const elapsed = Date.now() - (lastRequestAt.get(key) || 0);
-      if (elapsed < interval) await wait(interval - elapsed);
-      lastRequestAt.set(key, Date.now());
-      try {
-        return await operation();
-      } catch (error) {
-        if (Number(error.status) === 429) providerCooldownUntil.set(key, Date.now() + 60_000);
-        throw error;
-      }
-    };
-    const result = queuedRequest.then(run, run);
-    queuedRequest = result.then(() => undefined, () => undefined);
-    return result;
+  async function paced(provider, model, operation) {
+    const key = `${provider}:${model}`;
+    if ((providerCooldownUntil.get(key) || 0) > Date.now()) {
+      const error = new Error(`${provider} model is in a rate-limit cooldown`);
+      error.status = 429;
+      throw error;
+    }
+    const interval = model === 'gemini-3.8-flash' ? 12_500 : 4_200;
+    const now = Date.now();
+    const scheduledAt = Math.max(now, nextRequestAt.get(key) || now);
+    nextRequestAt.set(key, scheduledAt + interval);
+    if (scheduledAt > now) await wait(scheduledAt - now);
+    if ((providerCooldownUntil.get(key) || 0) > Date.now()) {
+      const error = new Error(`${provider} model is in a rate-limit cooldown`);
+      error.status = 429;
+      throw error;
+    }
+    try {
+      return await operation();
+    } catch (error) {
+      if (Number(error.status) === 429) providerCooldownUntil.set(key, Date.now() + 60_000);
+      throw error;
+    }
   }
 
   async function geminiRequest(request, model) {
-    const response = await queued('gemini', model, () => gemini.models.generateContent({ ...request, model }));
+    const response = await paced('gemini', model, () => gemini.models.generateContent({ ...request, model }));
     return { provider: 'gemini', response };
   }
 
   async function groqRequest(request) {
-    return queued('groq', groqModel, async () => {
+    return paced('groq', groqModel, async () => {
       const contents = typeof request.contents === 'string' ? [{ role: 'user', parts: [{ text: request.contents }] }] : request.contents;
       const messages = [];
       if (request.config?.responseMimeType === 'application/json') {

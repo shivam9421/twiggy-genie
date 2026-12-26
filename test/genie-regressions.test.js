@@ -6,7 +6,7 @@ const os = require('node:os');
 const path = require('node:path');
 const testStore = path.join(os.tmpdir(), `twiggy-test-${process.pid}-${Date.now()}.json`);
 process.env.TWIGGY_DATA_FILE = testStore;
-process.on('exit', () => { try { fs.rmSync(testStore, { force: true }); } catch {} });
+process.on('exit', () => { for (const suffix of ['', '-wal', '-shm']) { try { fs.rmSync(`${testStore}${suffix}`, { force: true }); } catch {} } });
 const { createGenie } = require('../src/agent/genie');
 const { createCommerce } = require('../src/commerce/commerce');
 const { handleMcp } = require('../src/mcp/server');
@@ -159,6 +159,39 @@ test('explicit allergy statement is saved to the user profile', async () => {
   assert.deepEqual(getUser(token).allergens, ['peanut']);
 });
 
+test('negated and another person’s allergy are not saved as the user profile allergy', async () => {
+  for (const message of ['I am not allergic to peanuts, show spicy food', 'My friend is allergic to peanuts, show spicy food']) {
+    const { genie, profile, token } = setup();
+    await genie.reply(message, profile, token);
+    const { getUser } = require('../src/auth/auth');
+    assert.deepEqual(getUser(token).allergens, [], message);
+  }
+});
+
+test('wanting an allergen is not treated as an allergy avoidance', async () => {
+  const baseline = setup();
+  const wants = setup();
+  await baseline.genie.reply('spicy food', baseline.profile, baseline.token);
+  const result = await wants.genie.reply('I want spicy food with peanuts', wants.profile, wants.token);
+  assert.ok(result.options?.length || /safe option/i.test(result.reply));
+  const baselineFull = await baseline.genie.reply('poori list', baseline.profile, baseline.token);
+  const wantsFull = await wants.genie.reply('poori list', wants.profile, wants.token);
+  assert.deepEqual(wantsFull.options.map((item) => item.dish.id), baselineFull.options.map((item) => item.dish.id));
+  const { getUser } = require('../src/auth/auth');
+  assert.deepEqual(getUser(wants.token).allergens, []);
+});
+
+test('arbitrary profile allergies are saved but block unverified dish recommendations', async () => {
+  const commerce = createCommerce();
+  const genie = createGenie(commerce);
+  const profile = { diet: 'veg', allergens: ['sesame'], city: 'Bengaluru', budget: 500 };
+  const { token } = createUser(profile);
+  const answer = await genie.reply('show dosa under 500', profile, token);
+  assert.match(answer.reply, /sesame.*profile mein save hai.*Catalog is allergy ko verify nahi karta/i);
+  assert.equal(answer.options, undefined);
+  assert.throws(() => commerce.run('add_to_cart', { dish_id: 'D0001', quantity: 1 }, profile, token), /violates profile/i);
+});
+
 test('allergen questions preserve question punctuation and answer for the selected dish', async () => {
   for (const question of ['does this have dairy?', 'peanut hai kya?', 'is there gluten in it?']) {
     const { genie, profile, token } = setup();
@@ -205,6 +238,54 @@ test('MCP allergen exclusion normalizes aliases and rejects unknown values', () 
   assert.throws(() => commerce.run('search_restaurants', { exclude_allergens: ['mystery dust'] }, profile, token), /Unknown allergen/i);
 });
 
+test('sessions expire and logout revokes the bearer token', async () => {
+  const { createUser, getUser, revokeToken } = require('../src/auth/auth');
+  const oldTtl = process.env.TWIGGY_TOKEN_TTL_MS;
+  process.env.TWIGGY_TOKEN_TTL_MS = '1000';
+  const { token } = createUser({ diet: 'veg', city: 'Bengaluru' });
+  process.env.TWIGGY_TOKEN_TTL_MS = oldTtl;
+  assert.ok(getUser(token));
+  await new Promise((resolve) => setTimeout(resolve, 1050));
+  assert.equal(getUser(token), undefined);
+  const fresh = createUser({ diet: 'veg', city: 'Bengaluru' }).token;
+  assert.equal(revokeToken(fresh), true);
+  assert.equal(getUser(fresh), undefined);
+});
+
+test('search results rank globally before offset pagination', () => {
+  const { commerce, profile, token } = setup();
+  const first = commerce.run('search_restaurants', { city: profile.city, offset: 0, limit: 30 }, profile, token);
+  const second = commerce.run('search_restaurants', { city: profile.city, offset: 30, limit: 30 }, profile, token);
+  assert.ok(first.length > 0 && second.length > 0);
+  const combined = [...first, ...second];
+  assert.ok(combined.every((item, index) => index === 0 || combined[index - 1].eta.minutes <= item.eta.minutes));
+});
+
+test('search excludes restaurants outside their local open_hours', () => {
+  const { commerce, profile, token } = setup();
+  const now = new Date();
+  const parts = new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(now);
+  const minute = Number(parts.find((part) => part.type === 'hour').value) * 60 + Number(parts.find((part) => part.type === 'minute').value);
+  const results = commerce.run('search_restaurants', { city: profile.city, limit: 30 }, profile, token);
+  const { restaurants } = require('../src/data/catalog');
+  for (const result of results) {
+    const restaurant = restaurants.find((item) => item.id === result.restaurant.id);
+    const match = restaurant.open_hours.match(/^(\d{2}):(\d{2})-(\d{2}):(\d{2})$/);
+    const open = Number(match[1]) * 60 + Number(match[2]);
+    const close = Number(match[3]) * 60 + Number(match[4]);
+    assert.ok(open <= close ? minute >= open && minute < close : minute >= open || minute < close, restaurant.name);
+  }
+});
+
+test('cart rejects dishes from a second restaurant', () => {
+  const { commerce, profile, token } = setup();
+  const { dishes } = require('../src/data/catalog');
+  const first = dishes.find((dish) => dish.id === 'D0001');
+  const second = dishes.find((dish) => dish.restaurant_id !== first.restaurant_id && dish.veg_type === 'veg');
+  commerce.run('add_to_cart', { dish_id: first.id }, profile, token);
+  assert.throws(() => commerce.run('add_to_cart', { dish_id: second.id }, profile, token), /one restaurant only/i);
+});
+
 test('external MCP cannot self-approve an order above ₹2,000', () => {
   const { commerce, profile, token } = setup();
   commerce.run('add_to_cart', { dish_id: 'D0001', quantity: 10 }, profile, token);
@@ -212,6 +293,15 @@ test('external MCP cannot self-approve an order above ₹2,000', () => {
   const preview = result.body.result.structuredContent;
   assert.equal(preview.requires_large_order_confirmation, true);
   assert.equal(preview.confirmation_id, undefined);
+});
+
+test('external MCP cannot place an order without trusted user approval', () => {
+  const { commerce, profile, token } = setup();
+  commerce.run('add_to_cart', { dish_id: 'D0001', quantity: 1 }, profile, token);
+  const preview = handleMcp({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'preview_order', arguments: {} } }, commerce, profile, token).body.result.structuredContent;
+  const result = handleMcp({ jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'place_order', arguments: { confirmation_id: preview.confirmation_id } } }, commerce, profile, token);
+  assert.equal(result.body.result.isError, true);
+  assert.match(result.body.result.content[0].text, /trusted user confirmation/i);
 });
 
 test('malformed non-string Genie message returns an error response without crashing', async () => {
@@ -224,6 +314,17 @@ test('malformed non-string Genie message returns an error response without crash
       body: JSON.stringify({ diet: 'veg', allergens: [], city: 'Bengaluru', budget: 500 }),
     });
     const { token } = await response.json();
+    const deniedOrigin = await fetch(`http://127.0.0.1:${server.address().port}/api/profile`, { headers: { authorization: `Bearer ${token}`, origin: 'https://not-allowed.example' } });
+    assert.equal(deniedOrigin.status, 403);
+    const tooLarge = await fetch(`http://127.0.0.1:${server.address().port}/api/genie`, {
+      method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` }, body: JSON.stringify({ message: 'x'.repeat(1_000_100) }),
+    });
+    assert.equal(tooLarge.status, 413);
+    const failedLogins = [];
+    for (let index = 0; index < 6; index++) failedLogins.push(await fetch(`http://127.0.0.1:${server.address().port}/api/auth/login`, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email: 'wrong@example.com', password: 'bad' }),
+    }));
+    assert.equal(failedLogins[5].status, 429);
     const badCity = await fetch(`http://127.0.0.1:${server.address().port}/api/profile`, {
       method: 'PUT', headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
       body: JSON.stringify({ city: { toString: 1 } }),
@@ -231,12 +332,23 @@ test('malformed non-string Genie message returns an error response without crash
     assert.equal(badCity.status, 400);
     const search = await fetch(`http://127.0.0.1:${server.address().port}/api/search?city=Bengaluru`, { headers: { authorization: `Bearer ${token}` } });
     assert.equal(search.status, 200);
+    const allergyUpdate = await fetch(`http://127.0.0.1:${server.address().port}/api/genie`, {
+      method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+      body: JSON.stringify({ message: 'I am allergic to peanuts, show food' }),
+    });
+    const allergyResult = await allergyUpdate.json();
+    assert.equal(allergyResult.profile_updated, true);
+    assert.deepEqual(allergyResult.profile.allergens, ['peanut']);
     const malformed = await fetch(`http://127.0.0.1:${server.address().port}/api/genie`, {
       method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
       body: JSON.stringify({ message: { toString: 1 } }),
     });
     assert.equal(malformed.status, 400);
     assert.match((await malformed.json()).error, /message must be a string/i);
+    const loggedOut = await fetch(`http://127.0.0.1:${server.address().port}/api/auth/logout`, { method: 'POST', headers: { authorization: `Bearer ${token}` } });
+    assert.equal(loggedOut.status, 200);
+    const afterLogout = await fetch(`http://127.0.0.1:${server.address().port}/api/profile`, { headers: { authorization: `Bearer ${token}` } });
+    assert.equal(afterLogout.status, 401);
   } finally {
     server.close();
     await once(server, 'close');

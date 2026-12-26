@@ -34,8 +34,18 @@
     .profile-line { font-size: 14px; margin: 12px 0; }
     .side label { margin-top: 10px; }
     .side input, .side select { padding: 9px 10px; background: #fff; }
+    .allergen-checks { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 8px; margin: 7px 0; }
+    .allergen-checks label { display: flex; align-items: center; gap: 6px; margin: 0; font-size: 12px; font-weight: 500; }
+    .allergen-checks input[type="checkbox"] { width: auto; margin: 0; accent-color: #18794e; }
+    .allergen-other { margin-top: 7px; }
     .profile-save { width: 100%; margin-top: 14px; padding: 9px 12px; }
     .profile-message { min-height: 18px; margin: 8px 0 0; font-size: 12px; color: #18794e; }
+    .side-section { margin-top: 18px; padding-top: 14px; border-top: 1px solid #dce4d9; }
+    .side-section h3 { font-size: 15px; margin: 0 0 8px; }
+    .cart-row, .order-row { padding: 8px 0; border-bottom: 1px solid #dce4d9; font-size: 12px; }
+    .cart-row button, .order-row button, .side-action { padding: 6px 9px; margin-top: 6px; font-size: 12px; }
+    .profile-note { display: block; margin: 6px 0 10px; }
+    .thinking { color: #59645a; font-style: italic; }
     .chat { display: flex; flex-direction: column; min-height: 650px; }
     .chat-head { padding: 20px 24px; border-bottom: 1px solid #eceee8; }
     .chat-head h1 { font-size: 20px; margin: 0; }
@@ -73,7 +83,7 @@
           <div class="wide"><label for="password">Password</label><input id="password" type="password" minlength="8" autocomplete="current-password" required></div>
           <div class="signup-field"><label for="diet">Diet</label><select id="diet"><option value="veg">Vegetarian</option><option value="nonveg">Non-vegetarian</option><option value="jain">Jain</option><option value="eggetarian">Eggetarian</option></select></div>
           <div class="signup-field"><label for="city">City</label><select id="city"><option>Bengaluru</option><option>Mumbai</option><option>Delhi</option><option>Hyderabad</option><option>Chennai</option><option>Pune</option></select></div>
-          <div class="signup-field"><label for="allergens">Allergens (comma separated)</label><input id="allergens" placeholder="peanut, shellfish"></div>
+          <div class="signup-field"><label>Allergies</label><div class="allergen-checks" data-allergen-checks="signup"><label><input type="checkbox" value="peanut"> Peanut</label><label><input type="checkbox" value="tree_nut"> Tree nuts</label><label><input type="checkbox" value="gluten"> Gluten</label><label><input type="checkbox" value="dairy"> Dairy</label><label><input type="checkbox" value="shellfish"> Shellfish</label><label><input type="checkbox" value="soy"> Soy</label><label><input type="checkbox" value="egg"> Egg</label></div><input class="allergen-other" id="allergensOther" placeholder="Other allergy (e.g. sesame)"><small class="muted">Unverified allergies are saved, but Genie will block dish recommendations.</small></div>
           <div class="signup-field"><label for="budget">Default budget (₹)</label><input id="budget" type="number" min="1" value="500"></div>
           <div class="signup-field wide"><label for="address">Address (optional)</label><input id="address" placeholder="Your delivery address"></div>
         </div>
@@ -87,16 +97,18 @@
         <form id="profileForm">
           <label for="profileDiet">Diet</label>
           <select id="profileDiet"><option value="veg">Vegetarian</option><option value="nonveg">Non-vegetarian</option><option value="jain">Jain</option><option value="eggetarian">Eggetarian</option></select>
-          <label for="profileAllergens">Allergens</label><input id="profileAllergens" placeholder="peanut, shellfish">
+          <label>Allergies</label><div class="allergen-checks" data-allergen-checks="profile"><label><input type="checkbox" value="peanut"> Peanut</label><label><input type="checkbox" value="tree_nut"> Tree nuts</label><label><input type="checkbox" value="gluten"> Gluten</label><label><input type="checkbox" value="dairy"> Dairy</label><label><input type="checkbox" value="shellfish"> Shellfish</label><label><input type="checkbox" value="soy"> Soy</label><label><input type="checkbox" value="egg"> Egg</label></div><input class="allergen-other" id="profileAllergensOther" placeholder="Other allergy (e.g. sesame)"><small class="muted">Unverified allergies are saved, but Genie will block dish recommendations.</small>
           <label for="profileCity">City</label>
           <select id="profileCity"><option>Bengaluru</option><option>Mumbai</option><option>Delhi</option><option>Hyderabad</option><option>Chennai</option><option>Pune</option></select>
           <label for="profileBudget">Default budget (₹)</label><input id="profileBudget" type="number" min="1" required>
-          <label for="profileAddress">Address</label><input id="profileAddress" placeholder="Your delivery address">
+          <label for="profileAddress">Address</label><input id="profileAddress" placeholder="Your delivery address"><button class="side-action" id="useLocation" type="button">Use my location for ETA</button>
           <button class="profile-save" id="profileSave">Save profile</button>
           <p class="profile-message" id="profileMessage" aria-live="polite"></p>
         </form>
+        <section class="side-section"><h3>Your cart</h3><div id="cartPanel">Cart is empty.</div><button class="side-action" id="clearCart" type="button">Clear cart</button></section>
+        <section class="side-section"><h3>Your orders</h3><div id="ordersPanel">No orders yet.</div></section>
       </aside>
-      <section class="chat"><div class="chat-head"><h1>Ask Genie what you’d like to eat</h1></div><div id="messages" class="messages"></div><form id="chatForm" class="composer"><input id="messageInput" placeholder="Try: Find spicy vegetarian food under ₹300" autocomplete="off" required><button id="sendButton">Send</button></form></section>
+      <section class="chat"><div class="chat-head"><h1>Ask Genie what you’d like to eat</h1></div><div id="messages" class="messages" aria-live="polite" aria-relevant="additions text"></div><form id="chatForm" class="composer"><input id="messageInput" placeholder="Try: Find spicy vegetarian food under ₹300" autocomplete="off" required><button id="sendButton">Send</button></form></section>
     </section>
   </main>
   <script>
@@ -104,7 +116,25 @@
     let token = sessionStorage.getItem(tokenKey) || '';
     let mode = 'login';
     let currentProfile = null;
+    let pendingCoordinates = null;
+    let chatHistory = [];
     const byId = (id) => document.getElementById(id);
+    function historyKey() { return `twiggy_chat_${token}`; }
+    function saveHistory(entry) {
+      chatHistory.push(entry);
+      try { localStorage.setItem(historyKey(), JSON.stringify(chatHistory)); } catch {}
+    }
+    function readAllergies(group, otherId) {
+      const selected = [...document.querySelectorAll(`[data-allergen-checks="${group}"] input:checked`)].map(input => input.value);
+      const other = byId(otherId).value.split(',').map(value => value.trim()).filter(Boolean);
+      return [...new Set([...selected, ...other])];
+    }
+    function writeAllergies(group, otherId, allergens = []) {
+      const normalized = allergens.map(value => String(value).toLowerCase());
+      document.querySelectorAll(`[data-allergen-checks="${group}"] input`).forEach(input => { input.checked = normalized.includes(input.value); });
+      const known = new Set([...document.querySelectorAll(`[data-allergen-checks="${group}"] input`)].map(input => input.value));
+      byId(otherId).value = normalized.filter(value => !known.has(value)).join(', ');
+    }
     function showMode(next) {
       mode = next;
       byId('loginTab').classList.toggle('active', mode === 'login');
@@ -116,11 +146,12 @@
     }
     byId('loginTab').onclick = () => showMode('login');
     byId('signupTab').onclick = () => showMode('signup');
-    function addMessage(text, who) {
+    function addMessage(text, who, save = true) {
       const bubble = document.createElement('div'); bubble.className = `bubble ${who}`; bubble.textContent = text;
       byId('messages').appendChild(bubble); byId('messages').scrollTop = byId('messages').scrollHeight;
+      if (save) saveHistory({ type: 'message', text, who });
     }
-    function addPreview(preview) {
+    function addPreview(preview, save = true) {
       const card = document.createElement('div'); card.className = 'preview-card';
       const title = document.createElement('div'); title.className = 'preview-title'; title.textContent = 'Cart preview'; card.appendChild(title);
       (preview.items || []).forEach((item) => {
@@ -131,9 +162,14 @@
       });
       const total = document.createElement('div'); total.className = 'preview-total'; total.textContent = `Total: ₹${preview.total}`; card.appendChild(total);
       const eta = document.createElement('div'); eta.className = 'preview-eta'; eta.textContent = Number.isFinite(preview.eta_minutes) ? `Estimated delivery: ${preview.eta_minutes} min` : 'Estimated delivery time unavailable'; card.appendChild(eta);
+      const actions = document.createElement('div'); actions.className = 'browse-actions';
+      const confirm = document.createElement('button'); confirm.type = 'button'; confirm.textContent = 'Confirm order'; confirm.onclick = () => sendChatMessage('yes, please');
+      const cancel = document.createElement('button'); cancel.type = 'button'; cancel.textContent = 'Cancel'; cancel.onclick = () => sendChatMessage('cancel');
+      actions.append(confirm, cancel); card.appendChild(actions);
       byId('messages').appendChild(card); byId('messages').scrollTop = byId('messages').scrollHeight;
+      if (save) saveHistory({ type: 'preview', preview });
     }
-    function addOptions(options, browse) {
+    function addOptions(options, browse, save = true) {
       const card = document.createElement('div'); card.className = 'browse-card';
       const title = document.createElement('div'); title.className = 'browse-title';
       title.textContent = browse?.full_list ? `All matching options (${options.length})` : 'First matching options'; card.appendChild(title);
@@ -159,27 +195,77 @@
         card.appendChild(actions);
       }
       byId('messages').appendChild(card); byId('messages').scrollTop = byId('messages').scrollHeight;
+      if (save) saveHistory({ type: 'options', options, browse });
+    }
+    async function refreshCart() {
+      const cart = await api('/api/cart');
+      const panel = byId('cartPanel'); panel.replaceChildren();
+      if (!cart.items?.length) { panel.textContent = 'Cart is empty.'; return cart; }
+      cart.items.forEach(item => {
+        const row = document.createElement('div'); row.className = 'cart-row';
+        const text = document.createElement('div'); text.textContent = `${item.quantity} × ${item.dish?.name || item.dish_id} · ₹${item.price * item.quantity}`;
+        const remove = document.createElement('button'); remove.type = 'button'; remove.textContent = 'Remove';
+        remove.onclick = async () => { await api(`/api/cart/items/${encodeURIComponent(item.dish_id)}`, { method: 'DELETE' }); await refreshCart(); };
+        row.append(text, remove); panel.appendChild(row);
+      });
+      const total = document.createElement('strong'); total.textContent = `Total ₹${cart.total}`; panel.appendChild(total);
+      return cart;
+    }
+    async function refreshOrders() {
+      const orders = await api('/api/orders');
+      const panel = byId('ordersPanel'); panel.replaceChildren();
+      if (!orders.length) { panel.textContent = 'No orders yet.'; return; }
+      orders.slice(0, 5).forEach(order => {
+        const row = document.createElement('div'); row.className = 'order-row';
+        const summary = document.createElement('div'); summary.textContent = `${order.id} · ${order.status} · ETA ${order.eta_minutes ?? '—'} min`;
+        row.appendChild(summary);
+        if (['PLACED', 'ACCEPTED'].includes(order.status)) {
+          const cancel = document.createElement('button'); cancel.type = 'button'; cancel.textContent = 'Cancel order';
+          cancel.onclick = async () => { await api(`/api/orders/${encodeURIComponent(order.id)}/cancel`, { method: 'POST', body: '{}' }); await refreshOrders(); };
+          row.appendChild(cancel);
+        }
+        panel.appendChild(row);
+      });
     }
     async function sendChatMessage(text) {
       const cleanText = String(text || '').trim(); if (!cleanText) return;
       addMessage(cleanText, 'user'); byId('messageInput').value = ''; byId('sendButton').disabled = true;
+      const thinking = document.createElement('div'); thinking.className = 'bubble genie thinking'; thinking.setAttribute('role', 'status'); thinking.textContent = 'Genie is thinking…'; byId('messages').appendChild(thinking);
       try {
         const result = await api('/api/genie', { method: 'POST', body: JSON.stringify({ message: cleanText }) });
+        thinking.remove();
         addMessage(result.reply, 'genie');
+        if (result.profile_updated && result.profile) {
+          currentProfile = result.profile;
+          writeAllergies('profile', 'profileAllergensOther', result.profile.allergens || []);
+          byId('profileMessage').textContent = 'Genie saved your allergy in your profile.';
+          byId('profileMessage').style.color = '#18794e';
+        }
         if (result.options?.length) addOptions(result.options, result.browse);
         if (result.preview) addPreview(result.preview);
-      } catch (error) { addMessage(`I couldn’t send that: ${error.message}`, 'genie'); }
+        await Promise.all([refreshCart(), refreshOrders()]);
+      } catch (error) { thinking.remove(); addMessage(`I couldn’t send that: ${error.message}`, 'genie'); }
       finally { byId('sendButton').disabled = false; byId('messageInput').focus(); }
     }
     async function openChat(userProfile) {
       currentProfile = userProfile;
       byId('authView').hidden = true; byId('chatView').hidden = false; byId('logout').hidden = false;
       byId('profileDiet').value = userProfile.diet || 'veg';
-      byId('profileAllergens').value = (userProfile.allergens || []).join(', ');
+      writeAllergies('profile', 'profileAllergensOther', userProfile.allergens || []);
       byId('profileCity').value = userProfile.city || 'Bengaluru';
       byId('profileBudget').value = userProfile.budget || 500;
       byId('profileAddress').value = typeof userProfile.address === 'string' ? userProfile.address : (userProfile.address?.label || '');
-      if (!byId('messages').children.length) addMessage(`Hi! I’m Genie. I’ll use your ${userProfile.diet} profile and allergy preferences to help find food. What are you in the mood for?`, 'genie');
+      pendingCoordinates = userProfile.address && Number.isFinite(Number(userProfile.address.lat)) && Number.isFinite(Number(userProfile.address.lng)) ? { lat: Number(userProfile.address.lat), lng: Number(userProfile.address.lng) } : null;
+      if (!byId('messages').children.length) {
+        try { chatHistory = JSON.parse(localStorage.getItem(historyKey()) || '[]'); } catch { chatHistory = []; }
+        for (const entry of chatHistory) {
+          if (entry.type === 'message') addMessage(entry.text, entry.who, false);
+          else if (entry.type === 'preview') addPreview(entry.preview, false);
+          else if (entry.type === 'options') addOptions(entry.options, entry.browse, false);
+        }
+        if (!chatHistory.length) addMessage(`Hi! I’m Genie. I’ll use your ${userProfile.diet} profile and allergy preferences to help find food. What are you in the mood for?`, 'genie');
+      }
+      await Promise.all([refreshCart(), refreshOrders()]);
     }
     async function api(path, options = {}) {
       const response = await fetch(path, { ...options, headers: { 'content-type': 'application/json', ...(token ? { authorization: `Bearer ${token}` } : {}), ...(options.headers || {}) } });
@@ -194,7 +280,7 @@
       if (mode === 'signup') {
         path = '/api/auth/signup';
         payload.diet = byId('diet').value; payload.city = byId('city').value;
-        payload.allergens = byId('allergens').value.split(',').map(x => x.trim().toLowerCase()).filter(Boolean);
+        payload.allergens = readAllergies('signup', 'allergensOther');
         payload.budget = Number(byId('budget').value) || 500; payload.address = byId('address').value.trim() || null;
       }
       try { const result = await api(path, { method: 'POST', body: JSON.stringify(payload) }); token = result.token; sessionStorage.setItem(tokenKey, token); await openChat(result.profile); }
@@ -204,26 +290,37 @@
     byId('chatForm').onsubmit = async (event) => {
       event.preventDefault(); await sendChatMessage(byId('messageInput').value);
     };
+    byId('clearCart').onclick = async () => { await api('/api/cart', { method: 'DELETE' }); await refreshCart(); };
+    byId('useLocation').onclick = () => {
+      if (!navigator.geolocation) { byId('profileMessage').textContent = 'Location is not available in this browser.'; return; }
+      byId('profileMessage').textContent = 'Getting your location…';
+      navigator.geolocation.getCurrentPosition(({ coords }) => {
+        pendingCoordinates = { lat: coords.latitude, lng: coords.longitude };
+        byId('profileMessage').textContent = 'Location set for more accurate ETA. Save profile to keep it.';
+      }, () => { byId('profileMessage').textContent = 'Could not get location. Check browser permission and try again.'; }, { enableHighAccuracy: true, timeout: 10000 });
+    };
     byId('profileForm').onsubmit = async (event) => {
       event.preventDefault(); byId('profileSave').disabled = true; byId('profileMessage').textContent = 'Saving…';
       const addressText = byId('profileAddress').value.trim();
-      const address = currentProfile?.address && typeof currentProfile.address === 'object'
-        ? { ...currentProfile.address, label: addressText }
+      const address = pendingCoordinates
+        ? { ...(currentProfile?.address && typeof currentProfile.address === 'object' ? currentProfile.address : {}), label: addressText, ...pendingCoordinates }
+        : currentProfile?.address && typeof currentProfile.address === 'object'
+          ? { ...currentProfile.address, label: addressText }
         : (addressText || null);
       const updates = {
         diet: byId('profileDiet').value,
-        allergens: byId('profileAllergens').value.split(',').map(x => x.trim().toLowerCase()).filter(Boolean),
+        allergens: readAllergies('profile', 'profileAllergensOther'),
         city: byId('profileCity').value,
         budget: Number(byId('profileBudget').value),
         address,
       };
       try {
         const saved = await api('/api/profile', { method: 'PUT', body: JSON.stringify(updates) });
-        currentProfile = saved; byId('profileMessage').textContent = 'Profile saved.';
+        currentProfile = saved; writeAllergies('profile', 'profileAllergensOther', saved.allergens || []); byId('profileMessage').textContent = 'Profile saved.';
       } catch (error) { byId('profileMessage').textContent = error.message; byId('profileMessage').style.color = '#b42318'; }
       finally { byId('profileSave').disabled = false; }
     };
-    byId('logout').onclick = () => { sessionStorage.removeItem(tokenKey); token = ''; location.reload(); };
+    byId('logout').onclick = async () => { try { await api('/api/auth/logout', { method: 'POST', body: '{}' }); } finally { sessionStorage.removeItem(tokenKey); token = ''; location.reload(); } };
     showMode('login');
     if (token) api('/api/profile').then(openChat).catch(() => { sessionStorage.removeItem(tokenKey); token = ''; });
   </script>

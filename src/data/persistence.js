@@ -1,24 +1,89 @@
 const fs = require('node:fs');
 const path = require('node:path');
+const { DatabaseSync } = require('node:sqlite');
 
-const storagePath = process.env.TWIGGY_DATA_FILE || path.resolve(__dirname, '../../data/twiggy-store.json');
-const emptyState = () => ({ users: [], accounts: [], carts: [], orders: [], confirmations: [] });
+const storagePath = process.env.TWIGGY_DATA_FILE || path.resolve(__dirname, '../../data/twiggy-store.sqlite');
+const legacyJsonPath = path.resolve(__dirname, '../../data/twiggy-store.json');
+const emptyState = () => ({ users: [], accounts: [], sessions: [], carts: [], orders: [], confirmations: [] });
+let database;
 
-function loadState() {
+function openDatabase() {
+  if (database) return database;
+  fs.mkdirSync(path.dirname(storagePath), { recursive: true });
+  database = new DatabaseSync(storagePath);
+  database.exec(`
+    PRAGMA journal_mode = WAL;
+    PRAGMA foreign_keys = ON;
+    CREATE TABLE IF NOT EXISTS app_users (token TEXT PRIMARY KEY, profile_json TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS accounts (email TEXT PRIMARY KEY, account_json TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS sessions (token TEXT PRIMARY KEY, expires_at INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS carts (token TEXT PRIMARY KEY, cart_json TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS orders (id TEXT PRIMARY KEY, token TEXT NOT NULL, order_json TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS confirmations (id TEXT PRIMARY KEY, token TEXT NOT NULL, confirmation_json TEXT NOT NULL);
+  `);
+  const hasUsers = database.prepare('SELECT 1 AS present FROM app_users LIMIT 1').get();
+  if (!hasUsers) {
+    const legacyPath = storagePath === path.resolve(__dirname, '../../data/twiggy-store.sqlite') ? legacyJsonPath : null;
+    if (legacyPath && fs.existsSync(legacyPath)) {
+      try {
+        const legacy = JSON.parse(fs.readFileSync(legacyPath, 'utf8'));
+        if (!Array.isArray(legacy.sessions)) {
+          const ttl = Math.max(1_000, Number(process.env.TWIGGY_TOKEN_TTL_MS) || 86_400_000);
+          legacy.sessions = (legacy.users || []).map(([token]) => [token, Date.now() + ttl]);
+        }
+        writeState(legacy);
+      }
+      catch (error) { console.error('Could not migrate legacy JSON store:', error.message); }
+    }
+  }
+  return database;
+}
+
+function readState() {
+  const db = database;
+  const state = emptyState();
+  state.users = db.prepare('SELECT token, profile_json FROM app_users').all().map((row) => [row.token, JSON.parse(row.profile_json)]);
+  state.accounts = db.prepare('SELECT email, account_json FROM accounts').all().map((row) => [row.email, JSON.parse(row.account_json)]);
+  state.sessions = db.prepare('SELECT token, expires_at FROM sessions').all().map((row) => [row.token, row.expires_at]);
+  state.carts = db.prepare('SELECT token, cart_json FROM carts').all().map((row) => [row.token, JSON.parse(row.cart_json)]);
+  state.orders = db.prepare('SELECT id, order_json FROM orders').all().map((row) => [row.id, JSON.parse(row.order_json)]);
+  state.confirmations = db.prepare('SELECT id, confirmation_json FROM confirmations').all().map((row) => [row.id, JSON.parse(row.confirmation_json)]);
+  return state;
+}
+
+function writeState(state) {
+  const db = database;
+  const normalized = { ...emptyState(), ...state };
+  db.exec('BEGIN IMMEDIATE');
   try {
-    const saved = JSON.parse(fs.readFileSync(storagePath, 'utf8'));
-    return { ...emptyState(), ...saved };
+    for (const table of ['app_users', 'accounts', 'sessions', 'carts', 'orders', 'confirmations']) db.exec(`DELETE FROM ${table}`);
+    const putUser = db.prepare('INSERT INTO app_users(token, profile_json) VALUES (?, ?)');
+    for (const [token, profile] of normalized.users) putUser.run(token, JSON.stringify(profile));
+    const putAccount = db.prepare('INSERT INTO accounts(email, account_json) VALUES (?, ?)');
+    for (const [email, account] of normalized.accounts) putAccount.run(email, JSON.stringify(account));
+    const putSession = db.prepare('INSERT INTO sessions(token, expires_at) VALUES (?, ?)');
+    for (const [token, expiresAt] of normalized.sessions) putSession.run(token, expiresAt);
+    const putCart = db.prepare('INSERT INTO carts(token, cart_json) VALUES (?, ?)');
+    for (const [token, cart] of normalized.carts) putCart.run(token, JSON.stringify(cart));
+    const putOrder = db.prepare('INSERT INTO orders(id, token, order_json) VALUES (?, ?, ?)');
+    for (const [id, order] of normalized.orders) putOrder.run(id, order.token, JSON.stringify(order));
+    const putConfirmation = db.prepare('INSERT INTO confirmations(id, token, confirmation_json) VALUES (?, ?, ?)');
+    for (const [id, confirmation] of normalized.confirmations) putConfirmation.run(id, confirmation.token, JSON.stringify(confirmation));
+    db.exec('COMMIT');
   } catch (error) {
-    if (error.code !== 'ENOENT') throw new Error(`Could not read persistent store: ${error.message}`);
-    return emptyState();
+    db.exec('ROLLBACK');
+    throw error;
   }
 }
 
+function loadState() {
+  openDatabase();
+  return readState();
+}
+
 function saveState(state) {
-  fs.mkdirSync(path.dirname(storagePath), { recursive: true });
-  const temporaryPath = `${storagePath}.tmp`;
-  fs.writeFileSync(temporaryPath, JSON.stringify(state, null, 2), 'utf8');
-  fs.renameSync(temporaryPath, storagePath);
+  openDatabase();
+  writeState(state);
 }
 
 module.exports = { loadState, saveState, storagePath };

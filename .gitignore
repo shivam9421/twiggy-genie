@@ -1,6 +1,9 @@
 node_modules/
 data/twiggy-store.json
 data/twiggy-store.json.tmp
+data/twiggy-store.sqlite
+data/twiggy-store.sqlite-shm
+data/twiggy-store.sqlite-wal
 .env
 desktop.ini
 Thumbs.db

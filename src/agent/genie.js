@@ -2,7 +2,7 @@ const conversations = new Map();
 const { dishesById, restaurants } = require('../data/catalog');
 const { createInterpreter } = require('./providers');
 const { handleMcp } = require('../mcp/server');
-const { updateProfile } = require('../auth/auth');
+const { updateProfile, supportedAllergens } = require('../auth/auth');
 
 function createGenie(commerce) {
   const allergenGroups = [
@@ -19,6 +19,15 @@ function createGenie(commerce) {
     const found = allergenGroups.filter((group) => group.words.some((word) => new RegExp(`\\b${word.replace('_', '[ _-]?')}s?\\b`, 'i').test(normalized))).map((group) => group.name);
     if (/\bnuts?\b/.test(normalized)) found.push('peanut', 'tree_nut');
     return [...new Set(found)];
+  };
+  const classifyAllergenIntent = (value) => {
+    const normalized = String(value).toLowerCase().replace(/[_-]/g, ' ').replace(/[^\p{L}\p{N}\s]/gu, ' ').replace(/\s+/g, ' ');
+    const names = allergenNamesIn(normalized);
+    const question = /[?؟]/.test(String(value)) || /\b(?:does .+ have|does .+ contain|is there|hai kya|kya .+ hai)\b/.test(normalized);
+    const negatedAllergy = /\b(?:not allergic|isn't allergic|is not allergic|no allergy|don't have an allergy|dont have an allergy|nahi allergic)\b/.test(normalized);
+    const avoid = /\b(?:free|without|avoid|exclude|no|bina|nahi chahiye|can't eat|cannot eat|cant eat|allergic|allergy)\b/.test(normalized) && !negatedAllergy;
+    const selfAllergy = !negatedAllergy && /\b(?:i am|i'm|i have|i cant eat|i can't eat|i cannot eat|mujhe|meri allergy)\b/.test(normalized) && /\b(?:allergic|allergy|cant eat|can't eat|cannot eat)\b/.test(normalized);
+    return { names: avoid ? names : [], question, selfAllergy };
   };
   const isYes = (value) => /^(?:yes|yeah|yep|haan|ha|हाँ|जी)(?:\s+(?:please|kar do|kardo|add karo|add kar do|kijiye|ji|जी))[?.! ]*$/i.test(value.trim()) || /^(?:yes|yeah|yep|haan|ha|हाँ|जी)[?.! ]*$/i.test(value.trim());
   const isNo = (value) => /^(?:no|nope|nah|cancel|nahi|नहीं)(?:\s+(?:thanks|thank you|please|chahiye|kar do|karo|kijiye|ji|जी))[?.! ]*$/i.test(value.trim()) || /^(?:no|nope|nah|cancel|nahi|नहीं)[?.! ]*$/i.test(value.trim());
@@ -51,7 +60,7 @@ function createGenie(commerce) {
       if (/spicy|hot|teekha/.test(normalized) && !/mild|less spicy/.test(normalized)) args.min_spice = Math.max(3, Number(args.min_spice) || 0);
       if (/mild|less spicy/.test(normalized)) args.max_spice = Math.min(2, Number(args.max_spice) || 2);
       if (/vegetarian|\bveg\b/.test(normalized) && !/non.?veg/.test(normalized)) args.veg = true;
-      const requestedExclusions = allergenNamesIn(normalized);
+      const requestedExclusions = classifyAllergenIntent(message).names;
       const excluded = [...new Set([...(profile.allergens || []), ...persistentExclusions, ...requestedExclusions])];
       if (excluded.length) args.exclude_allergens = excluded;
       return callMcp(name, args, profile, token);
@@ -82,30 +91,37 @@ function createGenie(commerce) {
     const hasQuestionMark = /[?؟]/.test(text);
     let state = conversations.get(token) || { stage: 'idle' };
 
-    const allergenGroup = allergenGroups.find((group) => group.words.some((word) => normalized.includes(word)));
-    const asksAllergen = allergenGroup && (/(?:is this|is it|is there|yeh|isme|is me|hai kya|does (?:this|it|that|the dish) (?:have|contain)|does .+ contain)/.test(normalized) || hasQuestionMark) && !/\b(?:lunch|dinner|breakfast|food|meal)\b/.test(normalized);
+    const mentionedGroup = allergenGroups.find((group) => group.words.some((word) => normalized.includes(word)) || (group.name === 'tree_nut' && /\bnuts?\b/.test(normalized)));
+    const allergenIntent = classifyAllergenIntent(text);
+    const asksAllergen = mentionedGroup && (allergenIntent.question || /(?:is this|is it|is there|yeh|isme|is me|hai kya|does (?:this|it|that|the dish) (?:have|contain)|does .+ contain)/.test(normalized) || hasQuestionMark) && !/\b(?:lunch|dinner|breakfast|food|meal)\b/.test(normalized);
     if (asksAllergen) {
       if (!state.dishId) return { reply: 'Kis dish ke baare mein pooch rahe hain? Dish ka naam bata dein.', trace: [] };
       const catalogDish = dishesById.get(state.dishId);
       const menu = catalogDish && callMcp('get_menu', { restaurant_id: catalogDish.restaurant_id }, profile, token);
       const dish = menu?.dishes.find((item) => item.id === state.dishId);
       if (!dish) return { reply: 'Is dish ki allergen details nahi mil paayi. Restaurant se confirm karna behtar hoga.', trace: ['get_menu'] };
-      const listed = (dish.allergens || []).map((item) => item.toLowerCase()).includes(allergenGroup.name);
+      const listed = (dish.allergens || []).map((item) => item.toLowerCase()).includes(mentionedGroup.name);
       const answer = listed
-        ? `${dish.name} ke dataset allergen record mein ${allergenGroup.name} listed hai, isliye yeh us allergen-free nahi hai.`
-        : `${dish.name} ke dataset allergen record mein ${allergenGroup.name} listed nahi hai. Cross-contact ki jaankari dataset mein nahi hai.`;
+        ? `${dish.name} ke dataset allergen record mein ${mentionedGroup.name} listed hai, isliye yeh us allergen-free nahi hai.`
+        : `${dish.name} ke dataset allergen record mein ${mentionedGroup.name} listed nahi hai. Cross-contact ki jaankari dataset mein nahi hai.`;
       return { reply: `${answer} Kya ise cart mein add karun?`, trace: ['get_menu'] };
     }
 
-    const mentionedAllergens = allergenNamesIn(normalized);
-    const statesAllergy = /\b(?:allergic|allergy|can't eat|cannot eat|cant eat|mujhe .{0,30} allergy)\b/.test(normalized);
-    if (statesAllergy && mentionedAllergens.length) {
+    const mentionedAllergens = allergenIntent.names;
+    if (allergenIntent.selfAllergy && mentionedAllergens.length) {
       try {
         const updated = updateProfile(token, { allergens: [...(profile.allergens || []), ...mentionedAllergens] });
         profile.allergens = updated.allergens;
       } catch {
         // Keep the session search safe even when this helper is called without a persisted account.
       }
+    }
+    const unverifiedAllergens = (profile.allergens || []).filter((allergen) => !supportedAllergens.has(allergen));
+    if (unverifiedAllergens.length) {
+      return {
+        reply: `Aapki ${unverifiedAllergens.join(', ')} allergy profile mein save hai. Catalog is allergy ko verify nahi karta, isliye main kisi dish ko safe nahi keh sakta ya cart mein add nahi kar sakta.`,
+        trace: [],
+      };
     }
     const safetyExclusions = [...new Set([...(state.safetyExclusions || []), ...mentionedAllergens])];
 
@@ -233,7 +249,7 @@ function createGenie(commerce) {
     }
     if (isYes(normalized) && state.stage === 'place') {
       try {
-        const order = callMcp('place_order', { confirmation_id: state.confirmationId }, profile, token);
+        const order = callMcp('place_order', { confirmation_id: state.confirmationId }, profile, token, { userConfirmedOrder: true });
         conversations.set(token, { stage: 'idle', lastOrderId: order.id, lastEtaMinutes: state.lastEtaMinutes });
         return { reply: `Order placed. Order ID ${order.id}; status: ${order.status}.`, order, trace: ['place_order'] };
       } catch (error) {
@@ -265,7 +281,7 @@ function createGenie(commerce) {
     else if (/north indian/.test(normalized)) args.cuisine = 'North Indian';
     else if (/italian/.test(normalized)) args.cuisine = 'Italian';
     if (/vegetarian|\bveg\b/.test(normalized) && !/non.?veg/.test(normalized)) args.veg = true;
-    const requestedExclusions = allergenNamesIn(normalized);
+    const requestedExclusions = classifyAllergenIntent(text).names;
     if (requestedExclusions.length) args.exclude_allergens = requestedExclusions;
     args.offset = 0;
     args.limit = 30;

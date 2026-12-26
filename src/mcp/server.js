@@ -6,7 +6,7 @@ const tools = [
   { name: 'remove_from_cart', description: 'Remove a dish from the authenticated user cart.', inputSchema: { type: 'object', properties: { dish_id: { type: 'string' } }, required: ['dish_id'], additionalProperties: false } },
   { name: 'clear_cart', description: 'Remove all items from the authenticated user cart.', inputSchema: { type: 'object', properties: {}, additionalProperties: false } },
   { name: 'preview_order', description: 'Preview cart and issue an expiring confirmation id. Orders above ₹2,000 require user confirmation in Genie before an order confirmation id can be issued.', inputSchema: { type: 'object', properties: {}, additionalProperties: false } },
-  { name: 'place_order', description: 'Place the exact cart snapshot approved by preview_order.', inputSchema: { type: 'object', properties: { confirmation_id: { type: 'string' } }, required: ['confirmation_id'], additionalProperties: false } },
+  { name: 'place_order', description: 'Place the exact cart snapshot after the in-app Genie has confirmed with the user. External MCP requests are rejected unless they carry trusted in-app confirmation context.', inputSchema: { type: 'object', properties: { confirmation_id: { type: 'string' } }, required: ['confirmation_id'], additionalProperties: false } },
   { name: 'track_order', description: 'Track one of the authenticated user orders.', inputSchema: { type: 'object', properties: { order_id: { type: 'string' } }, additionalProperties: false } },
   { name: 'cancel_order', description: 'Cancel an owned order while it is still cancellable.', inputSchema: { type: 'object', properties: { order_id: { type: 'string' } }, required: ['order_id'], additionalProperties: false } },
 ];

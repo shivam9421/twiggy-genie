@@ -4,14 +4,16 @@ const { loadState, saveState } = require('../data/persistence');
 const state = loadState();
 const users = new Map(state.users);
 const accountsByEmail = new Map(state.accounts);
+const sessions = new Map(state.sessions || []);
 const validDiets = new Set(['veg', 'nonveg', 'jain', 'eggetarian']);
 const validCities = ['Bengaluru', 'Mumbai', 'Delhi', 'Hyderabad', 'Chennai', 'Pune'];
 const allergenAliases = new Map([
   ['peanut', 'peanut'], ['peanuts', 'peanut'], ['groundnut', 'peanut'], ['groundnuts', 'peanut'],
-  ['tree nut', 'tree_nut'], ['tree nuts', 'tree_nut'], ['tree_nut', 'tree_nut'], ['treenut', 'tree_nut'],
-  ['gluten', 'gluten'], ['wheat', 'gluten'], ['dairy', 'dairy'], ['milk', 'dairy'],
+  ['tree nut', 'tree_nut'], ['tree nuts', 'tree_nut'], ['tree_nut', 'tree_nut'], ['treenut', 'tree_nut'], ['almond', 'tree_nut'], ['cashew', 'tree_nut'], ['walnut', 'tree_nut'],
+  ['gluten', 'gluten'], ['wheat', 'gluten'], ['dairy', 'dairy'], ['milk', 'dairy'], ['lactose', 'dairy'],
   ['shellfish', 'shellfish'], ['soy', 'soy'], ['soya', 'soy'], ['egg', 'egg'], ['eggs', 'egg'],
 ]);
+const supportedAllergens = new Set(['peanut', 'tree_nut', 'gluten', 'dairy', 'shellfish', 'soy', 'egg']);
 
 function normalizeAllergens(value) {
   if (value == null || value === '') return [];
@@ -25,8 +27,19 @@ function normalizeAllergens(value) {
   }))];
 }
 
+function normalizeProfileAllergens(value) {
+  if (value == null || value === '') return [];
+  const items = Array.isArray(value) ? value : typeof value === 'string' ? value.split(',') : null;
+  if (!items) throw new Error('allergens must be a list or comma-separated string');
+  return [...new Set(items.map((item) => {
+    const label = String(item).trim().toLowerCase().replace(/[_-]+/g, ' ').replace(/\s+/g, ' ');
+    if (!label || label.length > 80) throw new Error('Each allergen must be 1 to 80 characters');
+    return allergenAliases.get(label) || label;
+  }))];
+}
+
 function persist() {
-  saveState({ ...loadState(), users: [...users.entries()], accounts: [...accountsByEmail.entries()] });
+  saveState({ ...loadState(), users: [...users.entries()], accounts: [...accountsByEmail.entries()], sessions: [...sessions.entries()] });
 }
 
 function normalizeProfile(input = {}) {
@@ -41,7 +54,7 @@ function normalizeProfile(input = {}) {
   return {
     ...profileInput,
     diet,
-    allergens: normalizeAllergens(input.allergens),
+    allergens: normalizeProfileAllergens(input.allergens),
     city,
     budget: Number.isFinite(Number(input.budget)) ? Number(input.budget) : 500,
     address: input.address || null,
@@ -50,7 +63,9 @@ function normalizeProfile(input = {}) {
 
 function issueToken(profile) {
   const token = crypto.randomBytes(24).toString('hex');
+  const ttl = Math.max(1_000, Number(process.env.TWIGGY_TOKEN_TTL_MS) || 86_400_000);
   users.set(token, profile);
+  sessions.set(token, Date.now() + ttl);
   persist();
   return token;
 }
@@ -106,7 +121,20 @@ function getBearerToken(req) {
 }
 
 function getUser(token) {
+  const expiresAt = sessions.get(token);
+  if (!expiresAt || expiresAt <= Date.now()) {
+    users.delete(token);
+    sessions.delete(token);
+    return undefined;
+  }
   return users.get(token);
 }
 
-module.exports = { createUser, createAccount, login, updateProfile, getBearerToken, getUser, normalizeAllergens };
+function revokeToken(token) {
+  const removed = sessions.delete(token);
+  users.delete(token);
+  if (removed) persist();
+  return removed;
+}
+
+module.exports = { createUser, createAccount, login, updateProfile, getBearerToken, getUser, revokeToken, normalizeAllergens, normalizeProfileAllergens, supportedAllergens };

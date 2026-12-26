@@ -45,6 +45,17 @@ function createCommerce() {
     return safeOrder;
   }
 
+  function isRestaurantOpenNow(restaurant, now = new Date()) {
+    if (!restaurant?.is_open) return false;
+    const match = String(restaurant.open_hours || '').match(/^(\d{2}):(\d{2})-(\d{2}):(\d{2})$/);
+    if (!match) return false;
+    const parts = new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(now);
+    const clock = Number(parts.find((part) => part.type === 'hour').value) * 60 + Number(parts.find((part) => part.type === 'minute').value);
+    const open = Number(match[1]) * 60 + Number(match[2]);
+    const close = Number(match[3]) * 60 + Number(match[4]);
+    return open <= close ? clock >= open && clock < close : clock >= open || clock < close;
+  }
+
   function run(name, args = {}, profile, token, context = {}) {
     const cart = carts.get(token) || [];
     carts.set(token, cart);
@@ -53,9 +64,10 @@ function createCommerce() {
         const excludedAllergens = args.exclude_allergens == null ? [] : normalizeAllergens(args.exclude_allergens);
         const offset = Math.max(0, Number(args.offset) || 0);
         const limit = Math.max(1, Math.min(30, Number(args.limit) || 30));
-        const results = restaurants.filter((r) => (!args.city || r.city.toLowerCase() === String(args.city).toLowerCase()) && (!args.cuisine || r.cuisine.toLowerCase().includes(String(args.cuisine).toLowerCase())) && r.is_open)
+        const results = restaurants.filter((r) => (!args.city || r.city.toLowerCase() === String(args.city).toLowerCase()) && (!args.cuisine || r.cuisine.toLowerCase().includes(String(args.cuisine).toLowerCase())) && isRestaurantOpenNow(r))
           .filter((restaurant) => !args.min_rating || restaurant.rating >= Number(args.min_rating))
           .flatMap((restaurant) => dishes.filter((dish) => dish.restaurant_id === restaurant.id && isEligible(dish, profile) && (!args.dish_name || dish.name.toLowerCase().includes(String(args.dish_name).toLowerCase())) && !dish.allergens?.some((allergen) => excludedAllergens.includes(allergen.toLowerCase())) && (!args.max_price || dish.price <= Number(args.max_price)) && (!args.max_eta || deliveryEta(restaurant, dish, profile).minutes <= Number(args.max_eta)) && (!args.max_spice || dish.spice_level <= Number(args.max_spice)) && (!args.min_spice || dish.spice_level >= Number(args.min_spice)) && (!args.veg || dish.veg_type === 'veg')).map((dish) => ({ restaurant, dish, eta: deliveryEta(restaurant, dish, profile) })));
+        results.sort((a, b) => a.eta.minutes - b.eta.minutes || (b.restaurant.rating || 0) - (a.restaurant.rating || 0) || (b.dish.rating || 0) - (a.dish.rating || 0));
         return results.slice(offset, offset + limit);
       case 'get_menu': {
         const restaurant = restaurants.find((item) => item.id === args.restaurant_id);
@@ -64,7 +76,8 @@ function createCommerce() {
       case 'add_to_cart': {
         const dish = dishes.find((item) => item.id === args.dish_id);
         const restaurant = dish && restaurants.find((item) => item.id === dish.restaurant_id);
-        if (!dish || !restaurant || !restaurant.is_open || !isEligible(dish, profile)) throw new Error('Dish unavailable or violates profile');
+        if (!dish || !restaurant || !isRestaurantOpenNow(restaurant) || !isEligible(dish, profile)) throw new Error('Dish unavailable, restaurant closed, or dish violates profile');
+        if (cart.some((item) => item.restaurant_id !== restaurant.id)) throw new Error('Cart can contain items from one restaurant only. Clear the cart first.');
         cart.push({ dish_id: dish.id, quantity: Math.max(1, Math.min(20, Number(args.quantity) || 1)), price: dish.price, restaurant_id: restaurant.id });
         persist();
         return cart;
@@ -72,13 +85,15 @@ function createCommerce() {
       case 'replace_cart': {
         const dish = dishes.find((item) => item.id === args.dish_id);
         const restaurant = dish && restaurants.find((item) => item.id === dish.restaurant_id);
-        if (!dish || !restaurant || !restaurant.is_open || !isEligible(dish, profile)) throw new Error('Dish unavailable or violates profile');
+        if (!dish || !restaurant || !isRestaurantOpenNow(restaurant) || !isEligible(dish, profile)) throw new Error('Dish unavailable, restaurant closed, or dish violates profile');
         cart.splice(0, cart.length, { dish_id: dish.id, quantity: Math.max(1, Math.min(20, Number(args.quantity) || 1)), price: dish.price, restaurant_id: restaurant.id });
         persist();
         return cart;
       }
       case 'view_cart':
         return { items: cart.map((item) => ({ ...item, dish: dishes.find((dish) => dish.id === item.dish_id) })), total: cart.reduce((sum, item) => sum + item.price * item.quantity, 0) };
+      case 'list_orders':
+        return [...orders.values()].filter((order) => order.token === token).sort((a, b) => b.created - a.created).map(publicOrder);
       case 'remove_from_cart': {
         const index = cart.findIndex((item) => item.dish_id === args.dish_id);
         if (index < 0) throw new Error('Dish not found in cart');
@@ -100,6 +115,7 @@ function createCommerce() {
         return { confirmation_id: confirmationId, expires_in_seconds: 300, total, items: cart };
       }
       case 'place_order': {
+        if (context.userConfirmedOrder !== true) throw new Error('A trusted user confirmation is required before an MCP order can be placed');
         const confirmation = confirmations.get(args.confirmation_id);
         if (!confirmation || confirmation.token !== token || confirmation.expires < Date.now() || confirmation.cart !== JSON.stringify(cart)) throw new Error('Invalid, expired, or stale confirmation');
         const id = `O${crypto.randomUUID().slice(0, 8)}`;
