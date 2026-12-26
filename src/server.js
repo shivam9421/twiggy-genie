@@ -96,12 +96,51 @@ const server = http.createServer(async (req, res) => {
     }
     if (route === '/api/cart' && req.method === 'GET') return send(res, 200, commerce.run('view_cart', {}, user, token));
     if (route === '/api/cart' && req.method === 'DELETE') return send(res, 200, commerce.run('clear_cart', {}, user, token));
+    if (route === '/api/cart/items' && req.method === 'POST') {
+      try { commerce.run('add_to_cart', input, user, token); return send(res, 200, commerce.run('view_cart', {}, user, token)); }
+      catch (error) { return send(res, 400, { error: error.message }); }
+    }
+    if (route.startsWith('/api/cart/items/') && req.method === 'PATCH') {
+      const dishId = decodeURIComponent(route.slice('/api/cart/items/'.length));
+      try { return send(res, 200, commerce.run('update_cart_item', { ...input, dish_id: dishId }, user, token)); }
+      catch (error) { return send(res, 400, { error: error.message }); }
+    }
     if (route.startsWith('/api/cart/items/') && req.method === 'DELETE') {
       const dishId = decodeURIComponent(route.slice('/api/cart/items/'.length));
       try { return send(res, 200, commerce.run('remove_from_cart', { dish_id: dishId }, user, token)); }
       catch (error) { return send(res, 400, { error: error.message }); }
     }
     if (route === '/api/orders' && req.method === 'GET') return send(res, 200, commerce.run('list_orders', {}, user, token));
+    if (route === '/api/home' && req.method === 'GET') {
+      const orders = commerce.run('list_orders', {}, user, token);
+      const delivered = orders.filter((order) => order.status === 'DELIVERED');
+      const counts = new Map();
+      for (const order of delivered) for (const item of order.items) {
+        const current = counts.get(item.dish_id) || { count: 0, last: 0, restaurant_id: item.restaurant_id, order_id: order.id };
+        current.count += item.quantity;
+        if (order.created >= current.last) { current.last = order.created; current.order_id = order.id; }
+        counts.set(item.dish_id, current);
+      }
+      const catalog = require('./data/catalog');
+      const categoryFor = require('./data/category-rules').categoryFor;
+      const repeat = [...counts.entries()].sort((a, b) => b[1].count - a[1].count || b[1].last - a[1].last).slice(0, 8).map(([dish_id, stats]) => {
+        const dish = catalog.dishesById.get(dish_id); const restaurant = catalog.restaurantsById.get(stats.restaurant_id);
+        return dish && restaurant ? { dish_id, count: stats.count, restaurant_id: stats.restaurant_id, order_id: stats.order_id, dish: { ...dish, display_category: categoryFor(dish, restaurant), image: { url: null, alt: `${dish.name} photo unavailable`, type: 'placeholder', attribution: null } }, restaurant } : null;
+      }).filter(Boolean);
+      const restaurants = catalog.restaurants.filter((restaurant) => restaurant.city === user.city && restaurant.is_open);
+      const categories = require('./data/category-rules').categories;
+      return send(res, 200, { city: user.city, address: user.address, sections: { order_again: repeat, frequently_ordered: repeat.filter((item) => item.count >= 2), popular_near_you: [], categories, restaurants }, personalization_status: delivered.length ? 'returning_user' : 'new_user' });
+    }
+    if (route === '/api/favorites' && req.method === 'GET') return send(res, 200, commerce.run('favorites', {}, user, token));
+    if (route === '/api/favorites' && req.method === 'POST') {
+      try { return send(res, 200, commerce.run('favorite_add', input, user, token)); }
+      catch (error) { return send(res, 400, { error: error.message }); }
+    }
+    if (route.startsWith('/api/favorites/') && req.method === 'DELETE') return send(res, 200, commerce.run('favorite_remove', { item_id: decodeURIComponent(route.slice('/api/favorites/'.length)) }, user, token));
+    if (route.startsWith('/api/orders/') && route.endsWith('/reorder') && req.method === 'POST') {
+      try { return send(res, 200, commerce.run('reorder', { order_id: route.split('/')[3] }, user, token)); }
+      catch (error) { return send(res, 400, { error: error.message }); }
+    }
     if (route.startsWith('/api/orders/') && route.endsWith('/cancel') && req.method === 'POST') {
       const orderId = route.split('/')[3];
       try { return send(res, 200, commerce.run('cancel_order', { order_id: orderId }, user, token)); }
@@ -114,6 +153,22 @@ const server = http.createServer(async (req, res) => {
     if (route === '/api/search' && req.method === 'GET') {
       const args = Object.fromEntries(url.searchParams);
       return send(res, 200, commerce.run('search_restaurants', args, user, token));
+    }
+    if (route === '/api/dishes' && req.method === 'GET') {
+      const args = Object.fromEntries(url.searchParams);
+      args.search_text = args.q;
+      args.max_price ||= user.budget;
+      args.city ||= user.city;
+      return send(res, 200, commerce.run('search_restaurants', args, user, token));
+    }
+    if (route.startsWith('/api/dishes/') && req.method === 'GET') {
+      const dishId = route.split('/')[3];
+      const dish = require('./data/catalog').dishesById.get(dishId);
+      if (!dish) return send(res, 404, { error: 'Dish not found' });
+      const restaurant = require('./data/catalog').restaurantsById.get(dish.restaurant_id);
+      const menu = commerce.run('get_menu', { restaurant_id: restaurant.id }, user, token);
+      const menuDish = menu.dishes.find((item) => item.id === dishId);
+      return send(res, 200, { ...dish, display_category: require('./data/category-rules').categoryFor(dish, restaurant), restaurant, eligible: Boolean(menuDish?.eligible), image: { url: null, alt: `${dish.name} photo unavailable`, type: 'placeholder', attribution: null } });
     }
     if (route === '/mcp') {
       const response = handleMcp(input, commerce, user, token);

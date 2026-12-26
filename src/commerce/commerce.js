@@ -2,14 +2,22 @@ const crypto = require('node:crypto');
 const { restaurants, dishes } = require('../data/catalog');
 const { loadState, saveState } = require('../data/persistence');
 const { normalizeAllergens } = require('../auth/auth');
+const { categoryFor } = require('../data/category-rules');
+const imageManifest = require('../data/dish-images.json');
 
 function createCommerce() {
   const state = loadState();
   const carts = new Map(state.carts);
   const orders = new Map(state.orders);
   const confirmations = new Map(state.confirmations);
+  const favorites = new Map(state.favorites || []);
   function persist() {
-    saveState({ ...loadState(), carts: [...carts.entries()], orders: [...orders.entries()], confirmations: [...confirmations.entries()] });
+    saveState({ ...loadState(), carts: [...carts.entries()], orders: [...orders.entries()], confirmations: [...confirmations.entries()], favorites: [...favorites.entries()] });
+  }
+
+  function dishView(dish, restaurant) {
+    const image = imageManifest.images[dish.id] || null;
+    return { ...dish, display_category: categoryFor(dish, restaurant), image: image ? { ...image } : { url: null, alt: `${dish.name} photo unavailable`, type: 'placeholder', attribution: null } };
   }
 
   function isEligible(dish, profile) {
@@ -64,9 +72,9 @@ function createCommerce() {
         const excludedAllergens = args.exclude_allergens == null ? [] : normalizeAllergens(args.exclude_allergens);
         const offset = Math.max(0, Number(args.offset) || 0);
         const limit = Math.max(1, Math.min(30, Number(args.limit) || 30));
-        const results = restaurants.filter((r) => (!args.city || r.city.toLowerCase() === String(args.city).toLowerCase()) && (!args.cuisine || r.cuisine.toLowerCase().includes(String(args.cuisine).toLowerCase())) && isRestaurantOpenNow(r))
+        const results = restaurants.filter((r) => (!args.city || r.city.toLowerCase() === String(args.city).toLowerCase()) && (!args.cuisine || r.cuisine.toLowerCase().includes(String(args.cuisine).toLowerCase())) && (!args.restaurant_name || r.name.toLowerCase().includes(String(args.restaurant_name).toLowerCase())) && isRestaurantOpenNow(r))
           .filter((restaurant) => !args.min_rating || restaurant.rating >= Number(args.min_rating))
-          .flatMap((restaurant) => dishes.filter((dish) => dish.restaurant_id === restaurant.id && isEligible(dish, profile) && (!args.dish_name || dish.name.toLowerCase().includes(String(args.dish_name).toLowerCase())) && !dish.allergens?.some((allergen) => excludedAllergens.includes(allergen.toLowerCase())) && (!args.max_price || dish.price <= Number(args.max_price)) && (!args.max_eta || deliveryEta(restaurant, dish, profile).minutes <= Number(args.max_eta)) && (!args.max_spice || dish.spice_level <= Number(args.max_spice)) && (!args.min_spice || dish.spice_level >= Number(args.min_spice)) && (!args.veg || dish.veg_type === 'veg')).map((dish) => ({ restaurant, dish, eta: deliveryEta(restaurant, dish, profile) })));
+          .flatMap((restaurant) => dishes.filter((dish) => dish.restaurant_id === restaurant.id && isEligible(dish, profile) && (!args.search_text || dish.name.toLowerCase().includes(String(args.search_text).toLowerCase()) || restaurant.name.toLowerCase().includes(String(args.search_text).toLowerCase()) || restaurant.cuisine.toLowerCase().includes(String(args.search_text).toLowerCase())) && (!args.dish_name || dish.name.toLowerCase().includes(String(args.dish_name).toLowerCase())) && (!args.category || categoryFor(dish, restaurant).toLowerCase() === String(args.category).toLowerCase()) && !dish.allergens?.some((allergen) => excludedAllergens.includes(allergen.toLowerCase())) && (!args.max_price || dish.price <= Number(args.max_price)) && (!args.max_eta || deliveryEta(restaurant, dish, profile).minutes <= Number(args.max_eta)) && (!args.max_spice || dish.spice_level <= Number(args.max_spice)) && (!args.min_spice || dish.spice_level >= Number(args.min_spice)) && (!args.veg || dish.veg_type === 'veg')).map((dish) => ({ restaurant, dish: dishView(dish, restaurant), eta: deliveryEta(restaurant, dish, profile) })));
         results.sort((a, b) => a.eta.minutes - b.eta.minutes || (b.restaurant.rating || 0) - (a.restaurant.rating || 0) || (b.dish.rating || 0) - (a.dish.rating || 0));
         return results.slice(offset, offset + limit);
       case 'get_menu': {
@@ -94,12 +102,50 @@ function createCommerce() {
         return { items: cart.map((item) => ({ ...item, dish: dishes.find((dish) => dish.id === item.dish_id) })), total: cart.reduce((sum, item) => sum + item.price * item.quantity, 0) };
       case 'list_orders':
         return [...orders.values()].filter((order) => order.token === token).sort((a, b) => b.created - a.created).map(publicOrder);
+      case 'favorites':
+        return (favorites.get(token) || []).map((item) => ({ ...item, dish: dishes.find((dish) => dish.id === item.item_id), restaurant: restaurants.find((restaurant) => restaurant.id === item.item_id) }));
+      case 'favorite_add': {
+        const itemType = args.item_type === 'restaurant' ? 'restaurant' : 'dish';
+        const exists = itemType === 'dish' ? dishes.some((dish) => dish.id === args.item_id) : restaurants.some((restaurant) => restaurant.id === args.item_id);
+        if (!exists) throw new Error('Favourite item not found');
+        const current = favorites.get(token) || [];
+        if (!current.some((item) => item.item_id === args.item_id && item.item_type === itemType)) current.push({ item_id: args.item_id, item_type: itemType, created_at: Date.now() });
+        favorites.set(token, current); persist(); return current;
+      }
+      case 'favorite_remove': {
+        const current = (favorites.get(token) || []).filter((item) => item.item_id !== args.item_id);
+        favorites.set(token, current); persist(); return current;
+      }
+      case 'reorder': {
+        const order = orders.get(args.order_id);
+        if (!order || order.token !== token) throw new Error('Order not found');
+        if (cart.length) throw new Error('Clear your cart before reordering an old order');
+        for (const item of order.items) {
+          const dish = dishes.find((entry) => entry.id === item.dish_id);
+          const restaurant = dish && restaurants.find((entry) => entry.id === dish.restaurant_id);
+          if (!dish || !restaurant || !isRestaurantOpenNow(restaurant) || !isEligible(dish, profile)) throw new Error('An old item is unavailable or no longer matches your profile');
+          cart.push({ dish_id: dish.id, quantity: item.quantity, price: dish.price, restaurant_id: restaurant.id });
+        }
+        if (new Set(cart.map((item) => item.restaurant_id)).size > 1) { cart.splice(0); throw new Error('This old order had multiple restaurants and cannot be rebuilt in one cart'); }
+        persist(); return { items: cart.map((item) => ({ ...item, dish: dishView(dishes.find((dish) => dish.id === item.dish_id), restaurants.find((restaurant) => restaurant.id === item.restaurant_id)) })), total: cart.reduce((sum, item) => sum + item.price * item.quantity, 0), needs_review: true };
+      }
       case 'remove_from_cart': {
         const index = cart.findIndex((item) => item.dish_id === args.dish_id);
         if (index < 0) throw new Error('Dish not found in cart');
         cart.splice(index, 1);
         persist();
         return { items: cart.map((item) => ({ ...item, dish: dishes.find((dish) => dish.id === item.dish_id) })), total: cart.reduce((sum, item) => sum + item.price * item.quantity, 0) };
+      }
+      case 'update_cart_item': {
+        const item = cart.find((entry) => entry.dish_id === args.dish_id);
+        if (!item) throw new Error('Dish not found in cart');
+        const quantity = Number(args.quantity);
+        if (!Number.isInteger(quantity) || quantity < 1 || quantity > 20) throw new Error('Quantity must be between 1 and 20');
+        const dish = dishes.find((entry) => entry.id === item.dish_id);
+        const restaurant = restaurants.find((entry) => entry.id === item.restaurant_id);
+        if (!dish || !restaurant || !isRestaurantOpenNow(restaurant) || !isEligible(dish, profile)) throw new Error('Cart item is no longer available or safe');
+        item.quantity = quantity; item.price = dish.price; persist();
+        return { items: cart.map((entry) => ({ ...entry, dish: dishes.find((dishItem) => dishItem.id === entry.dish_id) })), total: cart.reduce((sum, entry) => sum + entry.price * entry.quantity, 0) };
       }
       case 'clear_cart':
         cart.splice(0);

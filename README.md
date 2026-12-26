@@ -33,10 +33,13 @@ Chat and MCP allergen exclusions accept canonical names and aliases such as `pea
 - `POST /api/genie` with `{ "message": "..." }`
 - `GET /api/cart`, `DELETE /api/cart`, `DELETE /api/cart/items/:dishId`
 - `GET /api/orders`, `POST /api/orders/:orderId/cancel`, `POST /api/auth/logout`
+- `GET /api/home`, `GET /api/dishes?q=dosa`, `GET /api/dishes/:dishId`
+- `GET|POST /api/favorites`, `DELETE /api/favorites/:dishId`, `POST /api/orders/:orderId/reorder`
+- `PATCH /api/cart/items/:dishId` to change a quantity
 - Open `http://localhost:3000` for signup/login, profile editing, and authenticated Genie chat with visible cart previews.
 - `POST /api/eval/orders/:orderId/advance` advances an owned demo order by one simulator stage for lifecycle checks.
 
-Genie search returns four safe dish cards at a time with restaurant, price, spice, and ETA. Users can choose a dish, request four more results, or open a scrollable full-results panel. Result pages preserve the search filters and skip dishes already shown. Search is ranked across the full filtered catalog before pagination; closed restaurants are filtered using their India-local `open_hours` and `is_open` flag. A cart can contain items from only one restaurant.
+The home page provides runtime-derived categories, dish/restaurant search, favourites, actual delivered-order repeats, restaurant cards, cart controls, and orders. The image manifest is app-owned at `src/data/dish-images.json`; it starts empty, so cards show an explicit unavailable placeholder until reviewed/licensed images are mapped. City popularity stays empty until real completed order volume exists. Genie search returns four safe dish cards at a time. Search is ranked across the full filtered catalog before pagination; closed restaurants are filtered using their India-local `open_hours` and `is_open` flag. A cart can contain items from only one restaurant. Reorder rebuilds a reviewable cart and never places directly.
 
 ## Gemini setup
 

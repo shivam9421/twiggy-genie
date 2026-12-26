@@ -46,6 +46,19 @@
     .cart-row button, .order-row button, .side-action { padding: 6px 9px; margin-top: 6px; font-size: 12px; }
     .profile-note { display: block; margin: 6px 0 10px; }
     .thinking { color: #59645a; font-style: italic; }
+    .discover { grid-column: 1 / -1; padding: 20px; }
+    .discover-head { display: flex; align-items: center; gap: 12px; }
+    .discover-head input { flex: 1; }
+    .discover-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 12px; margin: 12px 0 20px; }
+    .discover-card { border: 1px solid #e0e7de; border-radius: 12px; padding: 12px; background: white; }
+    .discover-card img { width: 100%; height: 120px; object-fit: cover; border-radius: 8px; background: #eff4ed; }
+    .discover-card button { margin-top: 8px; padding: 7px 10px; }
+    .discover-cats { display: flex; gap: 8px; overflow-x: auto; padding: 8px 0; }
+    .discover-cats button { white-space: nowrap; }
+    .chat-shell { grid-template-columns: 270px 1fr; }
+    .discover { display: none; }
+    .chat-view-only { display: block; }
+    .chat-shell.discovering { display: grid; grid-template-columns: 270px 1fr; }
     .chat { display: flex; flex-direction: column; min-height: 650px; }
     .chat-head { padding: 20px 24px; border-bottom: 1px solid #eceee8; }
     .chat-head h1 { font-size: 20px; margin: 0; }
@@ -72,7 +85,7 @@
   </style>
 </head>
 <body>
-  <header class="top"><div class="brand">twiggy <span style="color:#252820;font-weight:600">genie</span></div><button id="logout" hidden>Log out</button></header>
+  <header class="top"><div class="brand">twiggy <span style="color:#252820;font-weight:600">genie</span></div><div><button id="homeTab" type="button" hidden>Home</button> <button id="chatTab" type="button" hidden>Genie</button> <button id="logout" hidden>Log out</button></div></header>
   <main class="wrap">
     <section id="authView" class="card auth">
       <h1>Welcome to Twiggy</h1><p class="muted">Sign in or create an account to chat with Genie.</p>
@@ -108,6 +121,15 @@
         <section class="side-section"><h3>Your cart</h3><div id="cartPanel">Cart is empty.</div><button class="side-action" id="clearCart" type="button">Clear cart</button></section>
         <section class="side-section"><h3>Your orders</h3><div id="ordersPanel">No orders yet.</div></section>
       </aside>
+      <section id="discoverView" class="discover">
+        <div class="discover-head"><h1>Discover food</h1><input id="dishSearch" placeholder="Search dishes, restaurants or cuisines…"><button id="doSearch" type="button">Search</button></div>
+        <p class="muted" id="deliveryLabel"></p><div class="discover-cats" id="categoryTiles"></div>
+        <h2>Order again</h2><div class="discover-grid" id="repeatDishes"><p class="muted">Your repeat orders will appear after a delivery.</p></div>
+        <h2>Your favourites</h2><div class="discover-grid" id="favoriteDishes"></div>
+        <h2>Explore restaurants</h2><div class="discover-grid" id="restaurantCards"></div>
+        <h2>Search results</h2><div class="discover-grid" id="discoverResults"></div>
+        <button id="openGenie" type="button">Ask Genie</button>
+      </section>
       <section class="chat"><div class="chat-head"><h1>Ask Genie what you’d like to eat</h1></div><div id="messages" class="messages" aria-live="polite" aria-relevant="additions text"></div><form id="chatForm" class="composer"><input id="messageInput" placeholder="Try: Find spicy vegetarian food under ₹300" autocomplete="off" required><button id="sendButton">Send</button></form></section>
     </section>
   </main>
@@ -197,6 +219,57 @@
       byId('messages').appendChild(card); byId('messages').scrollTop = byId('messages').scrollHeight;
       if (save) saveHistory({ type: 'options', options, browse });
     }
+    function showAppSection(section) {
+      const discover = section === 'home';
+      byId('discoverView').style.display = discover ? 'block' : 'none';
+      document.querySelector('.chat').style.display = discover ? 'none' : 'flex';
+      byId('homeTab').classList.toggle('active', discover);
+      byId('chatTab').classList.toggle('active', !discover);
+    }
+    function renderDishCards(target, items, { repeat = false } = {}) {
+      const panel = byId(target); panel.replaceChildren();
+      if (!items?.length) { panel.textContent = repeat ? 'Your repeat orders will appear after a delivery.' : 'No matching dishes found.'; return; }
+      items.forEach((item) => {
+        const dish = item.dish || item;
+        const restaurant = item.restaurant || { id: dish.restaurant_id, name: 'Restaurant' };
+        const card = document.createElement('article'); card.className = 'discover-card';
+        const image = document.createElement('img'); image.src = dish.image?.url || 'data:image/svg+xml,%3Csvg xmlns="http://www.w3.org/2000/svg" width="400" height="180"%3E%3Crect width="100%25" height="100%25" fill="%23eff4ed"/%3E%3Ctext x="50%25" y="50%25" dominant-baseline="middle" text-anchor="middle" fill="%236f746c" font-size="18"%3EPhoto unavailable%3C/text%3E%3C/svg%3E'; image.alt = dish.image?.alt || `${dish.name} photo unavailable`; image.width = 400; image.height = 180; image.loading = 'lazy';
+        const title = document.createElement('strong'); title.textContent = dish.name;
+        const meta = document.createElement('p'); meta.className = 'small muted'; meta.textContent = `${restaurant.name} · ₹${dish.price} · ${dish.display_category || ''}${item.eta ? ` · ETA ${item.eta.minutes} min` : ''}`;
+        const add = document.createElement('button'); add.type = 'button'; add.textContent = repeat ? 'Review & reorder' : 'Add to cart';
+        add.onclick = async () => {
+          if (repeat && item.order_id) await api(`/api/orders/${encodeURIComponent(item.order_id)}/reorder`, { method: 'POST', body: '{}' });
+          else await api('/api/cart/items', { method: 'POST', body: JSON.stringify({ dish_id: dish.id, quantity: 1 }) });
+          await refreshCart(); showAppSection('chat');
+        };
+        const favorite = document.createElement('button'); favorite.type = 'button'; favorite.textContent = '♡'; favorite.setAttribute('aria-label', `Favourite ${dish.name}`);
+        favorite.onclick = async () => { await api('/api/favorites', { method: 'POST', body: JSON.stringify({ item_id: dish.id, item_type: 'dish' }) }); favorite.textContent = '♥'; };
+        card.append(image, title, meta, add, favorite); panel.appendChild(card);
+      });
+    }
+    async function loadHome() {
+      const home = await api('/api/home');
+      byId('deliveryLabel').textContent = `Delivering to ${home.address?.label || home.city}`;
+      const categories = byId('categoryTiles'); categories.replaceChildren();
+      home.sections.categories.forEach(category => {
+        const button = document.createElement('button'); button.type = 'button'; button.textContent = category;
+        button.onclick = async () => { byId('dishSearch').value = ''; const results = await api(`/api/dishes?${new URLSearchParams({ city: home.city, category, limit: '30' })}`); renderDishCards('discoverResults', results); };
+        categories.appendChild(button);
+      });
+      const repeatItems = home.sections.order_again;
+      renderDishCards('repeatDishes', repeatItems, { repeat: true });
+      const favorites = await api('/api/favorites');
+      renderDishCards('favoriteDishes', favorites.filter(item => item.item_type === 'dish').map(item => ({ dish: item.dish, restaurant: item.restaurant })), { repeat: true });
+      const restaurantCards = byId('restaurantCards'); restaurantCards.replaceChildren();
+      home.sections.restaurants.slice(0, 12).forEach(restaurant => {
+        const card = document.createElement('article'); card.className = 'discover-card';
+        const name = document.createElement('strong'); name.textContent = restaurant.name;
+        const meta = document.createElement('p'); meta.className = 'small muted'; meta.textContent = `${restaurant.cuisine} · ★ ${restaurant.rating} · ${restaurant.open_hours} · Open`;
+        const open = document.createElement('button'); open.type = 'button'; open.textContent = 'View dishes'; open.onclick = () => { byId('dishSearch').value = restaurant.name; runDishSearch(); };
+        const save = document.createElement('button'); save.type = 'button'; save.textContent = '♡'; save.onclick = async () => { await api('/api/favorites', { method: 'POST', body: JSON.stringify({ item_id: restaurant.id, item_type: 'restaurant' }) }); save.textContent = '♥'; };
+        card.append(name, meta, open, save); restaurantCards.appendChild(card);
+      });
+    }
     async function refreshCart() {
       const cart = await api('/api/cart');
       const panel = byId('cartPanel'); panel.replaceChildren();
@@ -206,7 +279,9 @@
         const text = document.createElement('div'); text.textContent = `${item.quantity} × ${item.dish?.name || item.dish_id} · ₹${item.price * item.quantity}`;
         const remove = document.createElement('button'); remove.type = 'button'; remove.textContent = 'Remove';
         remove.onclick = async () => { await api(`/api/cart/items/${encodeURIComponent(item.dish_id)}`, { method: 'DELETE' }); await refreshCart(); };
-        row.append(text, remove); panel.appendChild(row);
+        const quantity = document.createElement('input'); quantity.type = 'number'; quantity.min = '1'; quantity.max = '20'; quantity.value = item.quantity; quantity.setAttribute('aria-label', `Quantity of ${item.dish?.name || item.dish_id}`);
+        quantity.onchange = async () => { await api(`/api/cart/items/${encodeURIComponent(item.dish_id)}`, { method: 'PATCH', body: JSON.stringify({ quantity: Number(quantity.value) }) }); await refreshCart(); };
+        row.append(text, quantity, remove); panel.appendChild(row);
       });
       const total = document.createElement('strong'); total.textContent = `Total ₹${cart.total}`; panel.appendChild(total);
       return cart;
@@ -266,6 +341,8 @@
         if (!chatHistory.length) addMessage(`Hi! I’m Genie. I’ll use your ${userProfile.diet} profile and allergy preferences to help find food. What are you in the mood for?`, 'genie');
       }
       await Promise.all([refreshCart(), refreshOrders()]);
+      byId('homeTab').hidden = false; byId('chatTab').hidden = false;
+      await loadHome(); showAppSection('home');
     }
     async function api(path, options = {}) {
       const response = await fetch(path, { ...options, headers: { 'content-type': 'application/json', ...(token ? { authorization: `Bearer ${token}` } : {}), ...(options.headers || {}) } });
@@ -291,6 +368,15 @@
       event.preventDefault(); await sendChatMessage(byId('messageInput').value);
     };
     byId('clearCart').onclick = async () => { await api('/api/cart', { method: 'DELETE' }); await refreshCart(); };
+    byId('homeTab').onclick = () => showAppSection('home');
+    byId('chatTab').onclick = () => showAppSection('chat');
+    byId('openGenie').onclick = () => showAppSection('chat');
+    async function runDishSearch() {
+      const params = new URLSearchParams({ q: byId('dishSearch').value.trim(), city: currentProfile.city, limit: '30' });
+      renderDishCards('discoverResults', await api(`/api/dishes?${params}`));
+    }
+    byId('doSearch').onclick = runDishSearch;
+    byId('dishSearch').onkeydown = event => { if (event.key === 'Enter') { event.preventDefault(); runDishSearch(); } };
     byId('useLocation').onclick = () => {
       if (!navigator.geolocation) { byId('profileMessage').textContent = 'Location is not available in this browser.'; return; }
       byId('profileMessage').textContent = 'Getting your location…';

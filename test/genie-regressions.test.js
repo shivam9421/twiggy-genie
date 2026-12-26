@@ -11,6 +11,7 @@ const { createGenie } = require('../src/agent/genie');
 const { createCommerce } = require('../src/commerce/commerce');
 const { handleMcp } = require('../src/mcp/server');
 const { createUser } = require('../src/auth/auth');
+const { categoryFor } = require('../src/data/category-rules');
 
 function setup() {
   const commerce = createCommerce();
@@ -284,6 +285,16 @@ test('cart rejects dishes from a second restaurant', () => {
   const second = dishes.find((dish) => dish.restaurant_id !== first.restaurant_id && dish.veg_type === 'veg');
   commerce.run('add_to_cart', { dish_id: first.id }, profile, token);
   assert.throws(() => commerce.run('add_to_cart', { dish_id: second.id }, profile, token), /one restaurant only/i);
+});
+
+test('favorites persist by user and derived categories do not mutate the source dataset', () => {
+  const { commerce, profile, token } = setup();
+  const source = require('../src/data/catalog').dishesById.get('D0001');
+  const before = JSON.stringify(source);
+  assert.equal(categoryFor(source, require('../src/data/catalog').restaurantsById.get(source.restaurant_id)), 'South Indian Breakfast');
+  commerce.run('favorite_add', { item_id: source.id, item_type: 'dish' }, profile, token);
+  assert.equal(commerce.run('favorites', {}, profile, token).length, 1);
+  assert.equal(JSON.stringify(source), before);
 });
 
 test('external MCP cannot self-approve an order above ₹2,000', () => {
