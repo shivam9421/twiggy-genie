@@ -1,6 +1,7 @@
 const crypto = require('node:crypto');
 const { restaurants, dishes } = require('../data/catalog');
 const { loadState, saveState } = require('../data/persistence');
+const { normalizeAllergens } = require('../auth/auth');
 
 function createCommerce() {
   const state = loadState();
@@ -13,7 +14,9 @@ function createCommerce() {
 
   function isEligible(dish, profile) {
     if (!profile) return false;
-    if (dish.allergens?.some((allergen) => profile.allergens.includes(allergen.toLowerCase()))) return false;
+    let blockedAllergens;
+    try { blockedAllergens = normalizeAllergens(profile.allergens); } catch { return false; }
+    if (dish.allergens?.some((allergen) => blockedAllergens.includes(allergen.toLowerCase()))) return false;
     if (profile.diet === 'veg' && dish.veg_type !== 'veg') return false;
     if (profile.diet === 'jain' && (!dish.jain_friendly || dish.veg_type !== 'veg')) return false;
     if (profile.diet === 'eggetarian' && dish.veg_type === 'nonveg') return false;
@@ -75,10 +78,21 @@ function createCommerce() {
       }
       case 'view_cart':
         return { items: cart.map((item) => ({ ...item, dish: dishes.find((dish) => dish.id === item.dish_id) })), total: cart.reduce((sum, item) => sum + item.price * item.quantity, 0) };
+      case 'remove_from_cart': {
+        const index = cart.findIndex((item) => item.dish_id === args.dish_id);
+        if (index < 0) throw new Error('Dish not found in cart');
+        cart.splice(index, 1);
+        persist();
+        return { items: cart.map((item) => ({ ...item, dish: dishes.find((dish) => dish.id === item.dish_id) })), total: cart.reduce((sum, item) => sum + item.price * item.quantity, 0) };
+      }
+      case 'clear_cart':
+        cart.splice(0);
+        persist();
+        return { items: [], total: 0 };
       case 'preview_order': {
         if (!cart.length) throw new Error('Cart is empty');
         const total = cart.reduce((sum, item) => sum + item.price * item.quantity, 0);
-        if (total > 2000) throw new Error('Orders above ₹2,000 require renewed user confirmation');
+        if (total > 2000 && args.confirm_large_order !== true) return { requires_large_order_confirmation: true, total, items: cart };
         const confirmationId = crypto.randomUUID();
         confirmations.set(confirmationId, { token, expires: Date.now() + 300000, cart: JSON.stringify(cart) });
         persist();

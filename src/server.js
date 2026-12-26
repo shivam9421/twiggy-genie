@@ -10,7 +10,7 @@ const commerce = createCommerce();
 const genie = createGenie(commerce);
 const j=(x)=>JSON.stringify(x); const now=()=>Date.now();
 function send(res,status,obj){res.writeHead(status,{'content-type':'application/json','access-control-allow-origin':'*'});res.end(j(obj))}
-async function body(req){let s='';for await(const c of req)s+=c;try{return JSON.parse(s||'{}')}catch{return {}}}
+async function body(req){let s='';for await(const c of req)s+=c;try{const parsed=JSON.parse(s||'{}');return parsed&&typeof parsed==='object'&&!Array.isArray(parsed)?parsed:{}}catch{return {}}}
 const server=http.createServer(async(req,res)=>{if(req.method==='OPTIONS'){res.writeHead(204,{'access-control-allow-origin':'*','access-control-allow-headers':'authorization,content-type'});return res.end()}const p=new URL(req.url,'http://x').pathname,b=await body(req);
 if(p==='/'&&req.method==='GET'){res.writeHead(200,{'content-type':'text/html; charset=utf-8'});return res.end(fs.readFileSync(path.join(__dirname,'../public/index.html')))}
 if(p==='/api/eval/token'&&req.method==='POST'){try{const {token}=createUser(b);return send(res,200,{token})}catch(e){return send(res,400,{error:e.message})}}

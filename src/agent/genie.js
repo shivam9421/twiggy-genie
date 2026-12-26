@@ -4,6 +4,8 @@ const { createInterpreter } = require('./providers');
 const { handleMcp } = require('../mcp/server');
 
 function createGenie(commerce) {
+  const isYes = (value) => /^(?:yes|yeah|yep|haan|ha|हाँ|जी|जी हाँ|हाँ जी)[?.! ]*$/i.test(value.trim());
+  const isNo = (value) => /^(?:no|nope|nah|cancel|nahi|नहीं)[?.! ]*$/i.test(value.trim());
   const ai = createInterpreter();
   const interpret = ai?.interpret;
   function callMcp(name, args, profile, token) {
@@ -15,7 +17,8 @@ function createGenie(commerce) {
   function searchViaGemini(message, profile, token) {
     return ai.search(message, (name, modelArgs) => {
       const normalized = String(message).toLowerCase();
-      const priceMatch = normalized.match(/(?:under|below|within|₹|rs\.?\s*)\s*₹?\s*(\d+)|\b(\d+)\s*(?:ke\s*)?(?:under|se\s*kam|tak\s*ka)\b/);
+      const priceText = normalized.replace(/(?:under|below|less than|se\s*kam)\s*\d+\s*(?:minutes?|mins?)\b/gi, ' ');
+      const priceMatch = priceText.match(/(?:under|below|within|₹|rs\.?\s*)\s*₹?\s*(\d+)|\b(\d+)\s*(?:ke\s*)?(?:under|se\s*kam|tak\s*ka)\b/);
       const etaMatch = normalized.match(/\b(?:under|below|less than|se\s*kam)\s*(\d+)\s*(?:minutes?|mins?)\b|\b(\d+)\s*(?:minutes?|mins?|minute)\s*(?:se\s*kam|ke\s*andar)\b/);
       const explicitPrice = priceMatch ? Number(priceMatch[1] || priceMatch[2]) : undefined;
       const explicitEta = etaMatch ? Number(etaMatch[1] || etaMatch[2]) : undefined;
@@ -83,6 +86,12 @@ function createGenie(commerce) {
       return { reply: `${answer} Kya ise cart mein add karun?`, trace: ['get_menu'] };
     }
 
+    if (/^(?:clear|empty|khaali|खाली)\s+(?:the\s+)?cart[?.! ]*$/i.test(normalized)) {
+      const cart = callMcp('clear_cart', {}, profile, token);
+      conversations.set(token, { stage: 'idle' });
+      return { reply: 'Cart khaali kar diya.', cart, trace: ['clear_cart'] };
+    }
+
     const asksOrderTracking = /^(?:time batao|eta batao|order ka (?:time|eta|status) batao|(?:mera|my) order (?:status|track) batao|track (?:my )?order|where is my order|order kahan hai|kab tak aayega)[?.! ]*$/.test(normalized);
     if (asksOrderTracking) {
       try {
@@ -118,7 +127,7 @@ function createGenie(commerce) {
     }
 
     if (state.stage === 'browse') {
-      if (/^(?:yes|yeah|yep|haan|ha|हाँ|जी)\b/.test(normalized)) {
+      if (isYes(normalized)) {
         return { reply: 'Pehle dikhaye gaye options mein se number choose karein, ya 4 aur options dekhein.', trace: [] };
       }
       const selection = normalized.match(/^(?:(?:choose|select|option|number)\s*)?(\d{1,2}|d\d+)$/i);
@@ -156,19 +165,24 @@ function createGenie(commerce) {
       return { reply: 'Pehle kaunsi dish ya cart item change karni hai? Dish ka naam bata dein.', trace: [] };
     }
 
-    if (/^(no|nope|nah|cancel|nahi|नहीं)\b/.test(normalized)) {
+    if (isNo(normalized)) {
       conversations.set(token, { stage: 'idle' });
       return { reply: 'Theek hai, maine order place nahi kiya. Aap kuch aur dhoondhna chahenge?', trace: [] };
     }
-    if (/^(yes|yeah|yep|haan|ha|हाँ|जी)\b/.test(normalized) && state.stage === 'idle') {
+    if (isYes(normalized) && state.stage === 'idle') {
       return { reply: 'Kis cheez ke liye haan? Pehle dish ya cuisine bataiye, phir main cart preview dikhaunga.', trace: [] };
     }
-    if (/^(yes|yeah|yep|haan|ha|हाँ|जी)\b/.test(normalized) && state.stage === 'add') {
+    if (isYes(normalized) && state.stage === 'add') {
       try {
         const cartTool = state.replaceCart ? 'replace_cart' : 'add_to_cart';
         if (cartTool === 'replace_cart') commerce.run(cartTool, { dish_id: state.dishId, quantity: state.quantity || 1 }, profile, token);
         else callMcp(cartTool, { dish_id: state.dishId, quantity: state.quantity || 1 }, profile, token);
         const preview = callMcp('preview_order', {}, profile, token);
+        if (preview.requires_large_order_confirmation) {
+          conversations.set(token, { ...state, stage: 'large_confirm' });
+          const cart = callMcp('view_cart', {}, profile, token);
+          return { reply: `Cart total ₹${preview.total} hai, jo ₹2,000 se zyada hai. Kya aap is bade order ke saath aage badhna chahte hain?`, preview: { ...preview, items: cart.items, eta_minutes: state.lastEtaMinutes }, trace: ['add_to_cart', 'view_cart', 'preview_order'] };
+        }
         conversations.set(token, { ...state, stage: 'place', confirmationId: preview.confirmation_id });
         const cart = callMcp('view_cart', {}, profile, token);
         return { reply: 'Yeh aapka cart preview hai. Details check karke batayein: order place karun?', preview: { ...preview, items: cart.items, eta_minutes: state.lastEtaMinutes }, trace: ['add_to_cart', 'view_cart', 'preview_order'] };
@@ -177,7 +191,18 @@ function createGenie(commerce) {
         return { reply: `I couldn't prepare that cart: ${error.message}. Please try another request.`, trace: ['add_to_cart'] };
       }
     }
-    if (/^(yes|yeah|yep|haan|ha|हाँ|जी)\b/.test(normalized) && state.stage === 'place') {
+    if (isYes(normalized) && state.stage === 'large_confirm') {
+      try {
+        const preview = callMcp('preview_order', { confirm_large_order: true }, profile, token);
+        const cart = callMcp('view_cart', {}, profile, token);
+        conversations.set(token, { ...state, stage: 'place', confirmationId: preview.confirmation_id });
+        return { reply: 'Theek hai. Yeh final cart preview hai. Order place karun?', preview: { ...preview, items: cart.items, eta_minutes: state.lastEtaMinutes }, trace: ['preview_order', 'view_cart'] };
+      } catch (error) {
+        conversations.set(token, { stage: 'idle' });
+        return { reply: `Final preview nahi bana: ${error.message}`, trace: ['preview_order'] };
+      }
+    }
+    if (isYes(normalized) && state.stage === 'place') {
       try {
         const order = callMcp('place_order', { confirmation_id: state.confirmationId }, profile, token);
         conversations.set(token, { stage: 'idle', lastOrderId: order.id, lastEtaMinutes: state.lastEtaMinutes });
@@ -193,7 +218,8 @@ function createGenie(commerce) {
       return { reply: 'Kis type ka khana chahiye? Cuisine ya dish, budget, aur koi preference bata dein.', trace: [] };
     }
     const args = { ...(state.lastSearchArgs || {}), city: profile.city, max_price: profile.budget };
-    const budget = normalized.match(/(?:under|below|within|₹|rs\.?\s*)\s*₹?\s*(\d+)|\b(\d+)\s*(?:ke\s*)?(?:under|se\s*kam|tak\s*ka)\b/);
+    const priceText = normalized.replace(/(?:under|below|less than|se\s*kam)\s*\d+\s*(?:minutes?|mins?)\b/gi, ' ');
+    const budget = priceText.match(/(?:under|below|within|₹|rs\.?\s*)\s*₹?\s*(\d+)|\b(\d+)\s*(?:ke\s*)?(?:under|se\s*kam|tak\s*ka)\b/);
     if (budget) args.max_price = Number(budget[1] || budget[2]);
     const etaLimit = normalized.match(/\b(?:under|below|less than|se\s*kam)\s*(\d+)\s*(?:minutes?|mins?)\b|\b(\d+)\s*(?:minutes?|mins?|minute)\s*(?:se\s*kam|ke\s*andar)\b/);
     if (etaLimit) args.max_eta = Number(etaLimit[1] || etaLimit[2]);

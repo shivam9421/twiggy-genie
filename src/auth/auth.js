@@ -5,6 +5,24 @@ const state = loadState();
 const users = new Map(state.users);
 const accountsByEmail = new Map(state.accounts);
 const validDiets = new Set(['veg', 'nonveg', 'jain', 'eggetarian']);
+const allergenAliases = new Map([
+  ['peanut', 'peanut'], ['peanuts', 'peanut'], ['groundnut', 'peanut'], ['groundnuts', 'peanut'],
+  ['tree nut', 'tree_nut'], ['tree nuts', 'tree_nut'], ['tree_nut', 'tree_nut'], ['treenut', 'tree_nut'],
+  ['gluten', 'gluten'], ['wheat', 'gluten'], ['dairy', 'dairy'], ['milk', 'dairy'],
+  ['shellfish', 'shellfish'], ['soy', 'soy'], ['soya', 'soy'], ['egg', 'egg'], ['eggs', 'egg'],
+]);
+
+function normalizeAllergens(value) {
+  if (value == null || value === '') return [];
+  const items = Array.isArray(value) ? value : typeof value === 'string' ? value.split(',') : null;
+  if (!items) throw new Error('allergens must be a list or comma-separated string');
+  return [...new Set(items.map((item) => {
+    const key = String(item).trim().toLowerCase().replace(/[_-]+/g, ' ').replace(/\s+/g, ' ');
+    const canonical = allergenAliases.get(key);
+    if (!canonical) throw new Error(`Unknown allergen: ${String(item).trim()}`);
+    return canonical;
+  }))];
+}
 
 function persist() {
   saveState({ ...loadState(), users: [...users.entries()], accounts: [...accountsByEmail.entries()] });
@@ -18,7 +36,7 @@ function normalizeProfile(input = {}) {
   return {
     ...profileInput,
     diet,
-    allergens: Array.isArray(input.allergens) ? input.allergens.map((item) => String(item).toLowerCase()) : [],
+    allergens: normalizeAllergens(input.allergens),
     city: input.city || 'Bengaluru',
     budget: Number.isFinite(Number(input.budget)) ? Number(input.budget) : 500,
     address: input.address || null,
@@ -86,4 +104,4 @@ function getUser(token) {
   return users.get(token);
 }
 
-module.exports = { createUser, createAccount, login, updateProfile, getBearerToken, getUser };
+module.exports = { createUser, createAccount, login, updateProfile, getBearerToken, getUser, normalizeAllergens };
