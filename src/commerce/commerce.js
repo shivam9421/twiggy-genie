@@ -1,0 +1,139 @@
+const crypto = require('node:crypto');
+const { restaurants, dishes } = require('../data/catalog');
+const { loadState, saveState } = require('../data/persistence');
+
+function createCommerce() {
+  const state = loadState();
+  const carts = new Map(state.carts);
+  const orders = new Map(state.orders);
+  const confirmations = new Map(state.confirmations);
+  function persist() {
+    saveState({ ...loadState(), carts: [...carts.entries()], orders: [...orders.entries()], confirmations: [...confirmations.entries()] });
+  }
+
+  function isEligible(dish, profile) {
+    if (!profile) return false;
+    if (dish.allergens?.some((allergen) => profile.allergens.includes(allergen.toLowerCase()))) return false;
+    if (profile.diet === 'veg' && dish.veg_type !== 'veg') return false;
+    if (profile.diet === 'jain' && (!dish.jain_friendly || dish.veg_type !== 'veg')) return false;
+    if (profile.diet === 'eggetarian' && dish.veg_type === 'nonveg') return false;
+    return true;
+  }
+
+  const cityCenters = {
+    Bengaluru: { lat: 12.9716, lng: 77.5946 }, Mumbai: { lat: 19.076, lng: 72.8777 },
+    Delhi: { lat: 28.6139, lng: 77.209 }, Hyderabad: { lat: 17.385, lng: 78.4867 },
+    Chennai: { lat: 13.0827, lng: 80.2707 }, Pune: { lat: 18.5204, lng: 73.8567 },
+  };
+  function deliveryEta(restaurant, dish, profile) {
+    const address = profile.address;
+    const exact = address && typeof address === 'object' && Number.isFinite(Number(address.lat)) && Number.isFinite(Number(address.lng));
+    const target = exact ? { lat: Number(address.lat), lng: Number(address.lng) } : cityCenters[profile.city] || cityCenters.Bengaluru;
+    const rad = (degrees) => degrees * Math.PI / 180;
+    const dLat = rad(target.lat - restaurant.lat), dLng = rad(target.lng - restaurant.lng);
+    const h = Math.sin(dLat / 2) ** 2 + Math.cos(rad(restaurant.lat)) * Math.cos(rad(target.lat)) * Math.sin(dLng / 2) ** 2;
+    const distanceKm = 6371 * 2 * Math.atan2(Math.sqrt(h), Math.sqrt(1 - h));
+    const travelMinutes = Math.ceil(distanceKm * 1.25 / 22 * 60) + 5;
+    return { minutes: dish.prep_minutes + travelMinutes, distance_km: Math.round(distanceKm * 10) / 10, travel_minutes: travelMinutes, estimate: exact ? 'address_coordinates' : 'city_center' };
+  }
+
+  function publicOrder(order) {
+    const { token, ...safeOrder } = order;
+    return safeOrder;
+  }
+
+  function run(name, args = {}, profile, token) {
+    const cart = carts.get(token) || [];
+    carts.set(token, cart);
+    switch (name) {
+      case 'search_restaurants':
+        const offset = Math.max(0, Number(args.offset) || 0);
+        const limit = Math.max(1, Math.min(30, Number(args.limit) || 30));
+        const results = restaurants.filter((r) => (!args.city || r.city.toLowerCase() === String(args.city).toLowerCase()) && (!args.cuisine || r.cuisine.toLowerCase().includes(String(args.cuisine).toLowerCase())) && r.is_open)
+          .filter((restaurant) => !args.min_rating || restaurant.rating >= Number(args.min_rating))
+          .flatMap((restaurant) => dishes.filter((dish) => dish.restaurant_id === restaurant.id && isEligible(dish, profile) && (!args.max_price || dish.price <= Number(args.max_price)) && (!args.max_eta || deliveryEta(restaurant, dish, profile).minutes <= Number(args.max_eta)) && (!args.max_spice || dish.spice_level <= Number(args.max_spice)) && (!args.min_spice || dish.spice_level >= Number(args.min_spice)) && (!args.veg || dish.veg_type === 'veg')).slice(0, 5).map((dish) => ({ restaurant, dish, eta: deliveryEta(restaurant, dish, profile) })));
+        return results.slice(offset, offset + limit);
+      case 'get_menu': {
+        const restaurant = restaurants.find((item) => item.id === args.restaurant_id);
+        return { restaurant, dishes: dishes.filter((dish) => dish.restaurant_id === args.restaurant_id).map((dish) => ({ ...dish, eligible: isEligible(dish, profile) })) };
+      }
+      case 'add_to_cart': {
+        const dish = dishes.find((item) => item.id === args.dish_id);
+        const restaurant = dish && restaurants.find((item) => item.id === dish.restaurant_id);
+        if (!dish || !restaurant || !restaurant.is_open || !isEligible(dish, profile)) throw new Error('Dish unavailable or violates profile');
+        cart.push({ dish_id: dish.id, quantity: Math.max(1, Math.min(20, Number(args.quantity) || 1)), price: dish.price, restaurant_id: restaurant.id });
+        persist();
+        return cart;
+      }
+      case 'replace_cart': {
+        const dish = dishes.find((item) => item.id === args.dish_id);
+        const restaurant = dish && restaurants.find((item) => item.id === dish.restaurant_id);
+        if (!dish || !restaurant || !restaurant.is_open || !isEligible(dish, profile)) throw new Error('Dish unavailable or violates profile');
+        cart.splice(0, cart.length, { dish_id: dish.id, quantity: Math.max(1, Math.min(20, Number(args.quantity) || 1)), price: dish.price, restaurant_id: restaurant.id });
+        persist();
+        return cart;
+      }
+      case 'view_cart':
+        return { items: cart.map((item) => ({ ...item, dish: dishes.find((dish) => dish.id === item.dish_id) })), total: cart.reduce((sum, item) => sum + item.price * item.quantity, 0) };
+      case 'preview_order': {
+        if (!cart.length) throw new Error('Cart is empty');
+        const total = cart.reduce((sum, item) => sum + item.price * item.quantity, 0);
+        if (total > 2000) throw new Error('Orders above ₹2,000 require renewed user confirmation');
+        const confirmationId = crypto.randomUUID();
+        confirmations.set(confirmationId, { token, expires: Date.now() + 300000, cart: JSON.stringify(cart) });
+        persist();
+        return { confirmation_id: confirmationId, expires_in_seconds: 300, total, items: cart };
+      }
+      case 'place_order': {
+        const confirmation = confirmations.get(args.confirmation_id);
+        if (!confirmation || confirmation.token !== token || confirmation.expires < Date.now() || confirmation.cart !== JSON.stringify(cart)) throw new Error('Invalid, expired, or stale confirmation');
+        const id = `O${crypto.randomUUID().slice(0, 8)}`;
+        const items = cart.splice(0);
+        const etaMinutes = Math.max(...items.map((item) => {
+          const dish = dishes.find((entry) => entry.id === item.dish_id);
+          const restaurant = restaurants.find((entry) => entry.id === item.restaurant_id);
+          return deliveryEta(restaurant, dish, profile).minutes;
+        }));
+        const order = { id, token, status: 'PLACED', items, eta_minutes: etaMinutes, created: Date.now() };
+        orders.set(id, order);
+        confirmations.delete(args.confirmation_id);
+        persist();
+        return publicOrder(order);
+      }
+      case 'track_order': {
+        const order = args.order_id ? orders.get(args.order_id) : [...orders.values()].filter((item) => item.token === token).sort((a, b) => b.created - a.created)[0];
+        if (!order || order.token !== token) throw new Error('Order not found');
+        if (!Number.isFinite(order.eta_minutes)) {
+          order.eta_minutes = Math.max(...order.items.map((item) => {
+            const dish = dishes.find((entry) => entry.id === item.dish_id);
+            const restaurant = restaurants.find((entry) => entry.id === item.restaurant_id);
+            return deliveryEta(restaurant, dish, profile).minutes;
+          }));
+          persist();
+        }
+        return publicOrder(order);
+      }
+      case 'cancel_order': {
+        const order = orders.get(args.order_id);
+        if (!order || order.token !== token || !['PLACED', 'ACCEPTED'].includes(order.status)) throw new Error('Order cannot be cancelled');
+        order.status = 'CANCELLED';
+        persist();
+        return publicOrder(order);
+      }
+      default: throw new Error(`Unknown commerce operation: ${name}`);
+    }
+  }
+
+  function advanceOrder(orderId, token) {
+    const order = orders.get(orderId);
+    if (!order || order.token !== token) throw new Error('Order not found');
+    const next = { PLACED: 'ACCEPTED', ACCEPTED: 'PREPARING', PREPARING: 'OUT_FOR_DELIVERY', OUT_FOR_DELIVERY: 'DELIVERED' };
+    if (!next[order.status]) throw new Error('Order cannot advance from its current status');
+    order.status = next[order.status];
+    persist();
+    return publicOrder(order);
+  }
+  return { run, advanceOrder };
+}
+
+module.exports = { createCommerce };

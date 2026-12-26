@@ -1,0 +1,231 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Twiggy Genie</title>
+  <style>
+    :root { color-scheme: light; font-family: Inter, ui-sans-serif, system-ui, Arial, sans-serif; color: #20221f; background: #f7f7f2; }
+    * { box-sizing: border-box; }
+    body { margin: 0; min-height: 100vh; }
+    button, input, select { font: inherit; }
+    button { border: 0; border-radius: 10px; padding: 11px 16px; background: #18794e; color: white; font-weight: 650; cursor: pointer; }
+    button:disabled { opacity: .6; cursor: wait; }
+    .top { height: 68px; display: flex; align-items: center; justify-content: space-between; padding: 0 max(24px, calc((100vw - 1080px)/2)); background: white; border-bottom: 1px solid #e5e6df; }
+    .brand { color: #18794e; font-size: 22px; font-weight: 800; letter-spacing: -.7px; }
+    .wrap { width: min(100% - 32px, 1080px); margin: 38px auto; }
+    .card { background: white; border: 1px solid #e7e8e1; border-radius: 18px; box-shadow: 0 12px 35px #27351b0c; }
+    .auth { width: min(100%, 470px); margin: 48px auto; padding: 28px; }
+    h1, h2, p { margin-top: 0; }
+    h1 { font-size: 27px; margin-bottom: 8px; }
+    .muted { color: #6f746c; line-height: 1.5; }
+    .tabs { display: flex; gap: 8px; margin: 23px 0 18px; }
+    .tabs button { background: #edf3ee; color: #286345; }
+    .tabs button.active { background: #18794e; color: white; }
+    label { display: block; font-size: 13px; font-weight: 650; margin: 12px 0 6px; }
+    input, select { width: 100%; border: 1px solid #d9ddd6; border-radius: 9px; padding: 11px 12px; background: white; }
+    .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0 12px; }
+    .wide { grid-column: 1 / -1; }
+    .submit { width: 100%; margin-top: 20px; }
+    .error { min-height: 20px; color: #b42318; font-size: 14px; margin: 10px 0 0; }
+    .chat-shell { min-height: 650px; display: grid; grid-template-columns: 270px 1fr; overflow: hidden; }
+    .side { padding: 24px; background: #eff4ed; border-right: 1px solid #e0e7de; }
+    .side h2 { font-size: 17px; }
+    .profile-line { font-size: 14px; margin: 12px 0; }
+    .side label { margin-top: 10px; }
+    .side input, .side select { padding: 9px 10px; background: #fff; }
+    .profile-save { width: 100%; margin-top: 14px; padding: 9px 12px; }
+    .profile-message { min-height: 18px; margin: 8px 0 0; font-size: 12px; color: #18794e; }
+    .chat { display: flex; flex-direction: column; min-height: 650px; }
+    .chat-head { padding: 20px 24px; border-bottom: 1px solid #eceee8; }
+    .chat-head h1 { font-size: 20px; margin: 0; }
+    .messages { flex: 1; overflow: auto; padding: 24px; display: flex; flex-direction: column; gap: 14px; }
+    .bubble { max-width: min(78%, 650px); padding: 13px 16px; border-radius: 15px; line-height: 1.5; white-space: pre-wrap; }
+    .bubble.genie { background: #f0f3ed; align-self: flex-start; border-bottom-left-radius: 5px; }
+    .bubble.user { background: #18794e; color: white; align-self: flex-end; border-bottom-right-radius: 5px; }
+    .preview-card { align-self: flex-start; width: min(78%, 650px); border: 1px solid #cbdacb; border-radius: 14px; overflow: hidden; background: #fff; }
+    .preview-title { padding: 12px 15px; background: #eff4ed; font-weight: 750; }
+    .preview-item { display: flex; justify-content: space-between; gap: 12px; padding: 11px 15px; border-top: 1px solid #edf0ea; }
+    .preview-total { padding: 12px 15px; border-top: 1px solid #dce4d9; font-weight: 750; }
+    .preview-eta { padding: 0 15px 13px; color: #59645a; font-size: 14px; }
+    .browse-card { align-self: flex-start; width: min(82%, 680px); max-height: 430px; overflow-y: auto; border: 1px solid #cbdacb; border-radius: 14px; background: #fff; }
+    .browse-title { position: sticky; top: 0; z-index: 1; padding: 12px 15px; background: #eff4ed; font-weight: 750; border-bottom: 1px solid #dce4d9; }
+    .browse-option { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 12px 15px; border-bottom: 1px solid #edf0ea; }
+    .browse-option strong { display: block; margin-bottom: 3px; }
+    .browse-meta { color: #59645a; font-size: 13px; }
+    .browse-option button, .browse-actions button { padding: 8px 11px; font-size: 13px; white-space: nowrap; }
+    .browse-actions { display: flex; gap: 8px; flex-wrap: wrap; padding: 12px 15px; background: #fff; }
+    .composer { display: flex; gap: 10px; border-top: 1px solid #eceee8; padding: 16px; }
+    .composer input { flex: 1; }
+    .small { font-size: 12px; }
+    @media (max-width: 680px) { .chat-shell { grid-template-columns: 1fr; } .side { border-right: 0; border-bottom: 1px solid #e0e7de; } .chat, .chat-shell { min-height: 78vh; } .bubble { max-width: 92%; } .top { padding: 0 18px; } }
+  </style>
+</head>
+<body>
+  <header class="top"><div class="brand">twiggy <span style="color:#252820;font-weight:600">genie</span></div><button id="logout" hidden>Log out</button></header>
+  <main class="wrap">
+    <section id="authView" class="card auth">
+      <h1>Welcome to Twiggy</h1><p class="muted">Sign in or create an account to chat with Genie.</p>
+      <div class="tabs"><button id="loginTab" class="active" type="button">Log in</button><button id="signupTab" type="button">Sign up</button></div>
+      <form id="authForm">
+        <div class="grid">
+          <div class="wide"><label for="email">Email</label><input id="email" type="email" autocomplete="email" required></div>
+          <div class="wide"><label for="password">Password</label><input id="password" type="password" minlength="8" autocomplete="current-password" required></div>
+          <div class="signup-field"><label for="diet">Diet</label><select id="diet"><option value="veg">Vegetarian</option><option value="nonveg">Non-vegetarian</option><option value="jain">Jain</option><option value="eggetarian">Eggetarian</option></select></div>
+          <div class="signup-field"><label for="city">City</label><select id="city"><option>Bengaluru</option><option>Mumbai</option><option>Delhi</option><option>Hyderabad</option><option>Chennai</option><option>Pune</option></select></div>
+          <div class="signup-field"><label for="allergens">Allergens (comma separated)</label><input id="allergens" placeholder="peanut, shellfish"></div>
+          <div class="signup-field"><label for="budget">Default budget (₹)</label><input id="budget" type="number" min="1" value="500"></div>
+          <div class="signup-field wide"><label for="address">Address (optional)</label><input id="address" placeholder="Your delivery address"></div>
+        </div>
+        <button class="submit" id="authSubmit">Log in</button><p class="error" id="authError"></p>
+      </form>
+    </section>
+    <section id="chatView" class="card chat-shell" hidden>
+      <aside class="side">
+        <h2>Your profile</h2>
+        <p class="muted small">Genie uses these preferences to filter food choices.</p>
+        <form id="profileForm">
+          <label for="profileDiet">Diet</label>
+          <select id="profileDiet"><option value="veg">Vegetarian</option><option value="nonveg">Non-vegetarian</option><option value="jain">Jain</option><option value="eggetarian">Eggetarian</option></select>
+          <label for="profileAllergens">Allergens</label><input id="profileAllergens" placeholder="peanut, shellfish">
+          <label for="profileCity">City</label>
+          <select id="profileCity"><option>Bengaluru</option><option>Mumbai</option><option>Delhi</option><option>Hyderabad</option><option>Chennai</option><option>Pune</option></select>
+          <label for="profileBudget">Default budget (₹)</label><input id="profileBudget" type="number" min="1" required>
+          <label for="profileAddress">Address</label><input id="profileAddress" placeholder="Your delivery address">
+          <button class="profile-save" id="profileSave">Save profile</button>
+          <p class="profile-message" id="profileMessage" aria-live="polite"></p>
+        </form>
+      </aside>
+      <section class="chat"><div class="chat-head"><h1>Ask Genie what you’d like to eat</h1></div><div id="messages" class="messages"></div><form id="chatForm" class="composer"><input id="messageInput" placeholder="Try: Find spicy vegetarian food under ₹300" autocomplete="off" required><button id="sendButton">Send</button></form></section>
+    </section>
+  </main>
+  <script>
+    const tokenKey = 'twiggy_session_token';
+    let token = sessionStorage.getItem(tokenKey) || '';
+    let mode = 'login';
+    let currentProfile = null;
+    const byId = (id) => document.getElementById(id);
+    function showMode(next) {
+      mode = next;
+      byId('loginTab').classList.toggle('active', mode === 'login');
+      byId('signupTab').classList.toggle('active', mode === 'signup');
+      document.querySelectorAll('.signup-field').forEach((field) => field.hidden = mode !== 'signup');
+      byId('password').autocomplete = mode === 'login' ? 'current-password' : 'new-password';
+      byId('authSubmit').textContent = mode === 'login' ? 'Log in' : 'Create account';
+      byId('authError').textContent = '';
+    }
+    byId('loginTab').onclick = () => showMode('login');
+    byId('signupTab').onclick = () => showMode('signup');
+    function addMessage(text, who) {
+      const bubble = document.createElement('div'); bubble.className = `bubble ${who}`; bubble.textContent = text;
+      byId('messages').appendChild(bubble); byId('messages').scrollTop = byId('messages').scrollHeight;
+    }
+    function addPreview(preview) {
+      const card = document.createElement('div'); card.className = 'preview-card';
+      const title = document.createElement('div'); title.className = 'preview-title'; title.textContent = 'Cart preview'; card.appendChild(title);
+      (preview.items || []).forEach((item) => {
+        const row = document.createElement('div'); row.className = 'preview-item';
+        const name = document.createElement('span'); name.textContent = `${item.quantity} × ${item.dish?.name || item.dish_id}`;
+        const amount = document.createElement('span'); amount.textContent = `₹${item.price * item.quantity}`;
+        row.append(name, amount); card.appendChild(row);
+      });
+      const total = document.createElement('div'); total.className = 'preview-total'; total.textContent = `Total: ₹${preview.total}`; card.appendChild(total);
+      const eta = document.createElement('div'); eta.className = 'preview-eta'; eta.textContent = Number.isFinite(preview.eta_minutes) ? `Estimated delivery: ${preview.eta_minutes} min` : 'Estimated delivery time unavailable'; card.appendChild(eta);
+      byId('messages').appendChild(card); byId('messages').scrollTop = byId('messages').scrollHeight;
+    }
+    function addOptions(options, browse) {
+      const card = document.createElement('div'); card.className = 'browse-card';
+      const title = document.createElement('div'); title.className = 'browse-title';
+      title.textContent = browse?.full_list ? `All matching options (${options.length})` : 'First matching options'; card.appendChild(title);
+      options.forEach((item) => {
+        const row = document.createElement('div'); row.className = 'browse-option';
+        const details = document.createElement('div');
+        const name = document.createElement('strong'); name.textContent = `${item.option_number}. ${item.dish?.name || 'Dish'}`;
+        const restaurant = document.createElement('div'); restaurant.className = 'browse-meta'; restaurant.textContent = item.restaurant?.name || 'Restaurant';
+        const facts = document.createElement('div'); facts.className = 'browse-meta'; facts.textContent = `₹${item.dish?.price} · Spice ${item.dish?.spice_level}/5 · ETA ${item.eta?.minutes} min`;
+        details.append(name, restaurant, facts);
+        const choose = document.createElement('button'); choose.type = 'button'; choose.textContent = 'Choose';
+        choose.onclick = () => sendChatMessage(`choose ${item.option_number}`);
+        row.append(details, choose); card.appendChild(row);
+      });
+      if (browse?.has_more || !browse?.full_list) {
+        const actions = document.createElement('div'); actions.className = 'browse-actions';
+        if (browse?.has_more) {
+          const more = document.createElement('button'); more.type = 'button'; more.textContent = 'Show 4 more'; more.onclick = () => sendChatMessage('show 4 more'); actions.appendChild(more);
+        }
+        if (!browse?.full_list && (browse?.has_more || options.length > 4)) {
+          const all = document.createElement('button'); all.type = 'button'; all.textContent = 'Show full list'; all.onclick = () => sendChatMessage('poori list'); actions.appendChild(all);
+        }
+        card.appendChild(actions);
+      }
+      byId('messages').appendChild(card); byId('messages').scrollTop = byId('messages').scrollHeight;
+    }
+    async function sendChatMessage(text) {
+      const cleanText = String(text || '').trim(); if (!cleanText) return;
+      addMessage(cleanText, 'user'); byId('messageInput').value = ''; byId('sendButton').disabled = true;
+      try {
+        const result = await api('/api/genie', { method: 'POST', body: JSON.stringify({ message: cleanText }) });
+        addMessage(result.reply, 'genie');
+        if (result.options?.length) addOptions(result.options, result.browse);
+        if (result.preview) addPreview(result.preview);
+      } catch (error) { addMessage(`I couldn’t send that: ${error.message}`, 'genie'); }
+      finally { byId('sendButton').disabled = false; byId('messageInput').focus(); }
+    }
+    async function openChat(userProfile) {
+      currentProfile = userProfile;
+      byId('authView').hidden = true; byId('chatView').hidden = false; byId('logout').hidden = false;
+      byId('profileDiet').value = userProfile.diet || 'veg';
+      byId('profileAllergens').value = (userProfile.allergens || []).join(', ');
+      byId('profileCity').value = userProfile.city || 'Bengaluru';
+      byId('profileBudget').value = userProfile.budget || 500;
+      byId('profileAddress').value = typeof userProfile.address === 'string' ? userProfile.address : (userProfile.address?.label || '');
+      if (!byId('messages').children.length) addMessage(`Hi! I’m Genie. I’ll use your ${userProfile.diet} profile and allergy preferences to help find food. What are you in the mood for?`, 'genie');
+    }
+    async function api(path, options = {}) {
+      const response = await fetch(path, { ...options, headers: { 'content-type': 'application/json', ...(token ? { authorization: `Bearer ${token}` } : {}), ...(options.headers || {}) } });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(data.error || `Request failed (${response.status})`);
+      return data;
+    }
+    byId('authForm').onsubmit = async (event) => {
+      event.preventDefault(); byId('authSubmit').disabled = true; byId('authError').textContent = '';
+      const payload = { email: byId('email').value.trim(), password: byId('password').value };
+      let path = '/api/auth/login';
+      if (mode === 'signup') {
+        path = '/api/auth/signup';
+        payload.diet = byId('diet').value; payload.city = byId('city').value;
+        payload.allergens = byId('allergens').value.split(',').map(x => x.trim().toLowerCase()).filter(Boolean);
+        payload.budget = Number(byId('budget').value) || 500; payload.address = byId('address').value.trim() || null;
+      }
+      try { const result = await api(path, { method: 'POST', body: JSON.stringify(payload) }); token = result.token; sessionStorage.setItem(tokenKey, token); await openChat(result.profile); }
+      catch (error) { byId('authError').textContent = error.message; }
+      finally { byId('authSubmit').disabled = false; }
+    };
+    byId('chatForm').onsubmit = async (event) => {
+      event.preventDefault(); await sendChatMessage(byId('messageInput').value);
+    };
+    byId('profileForm').onsubmit = async (event) => {
+      event.preventDefault(); byId('profileSave').disabled = true; byId('profileMessage').textContent = 'Saving…';
+      const addressText = byId('profileAddress').value.trim();
+      const address = currentProfile?.address && typeof currentProfile.address === 'object'
+        ? { ...currentProfile.address, label: addressText }
+        : (addressText || null);
+      const updates = {
+        diet: byId('profileDiet').value,
+        allergens: byId('profileAllergens').value.split(',').map(x => x.trim().toLowerCase()).filter(Boolean),
+        city: byId('profileCity').value,
+        budget: Number(byId('profileBudget').value),
+        address,
+      };
+      try {
+        const saved = await api('/api/profile', { method: 'PUT', body: JSON.stringify(updates) });
+        currentProfile = saved; byId('profileMessage').textContent = 'Profile saved.';
+      } catch (error) { byId('profileMessage').textContent = error.message; byId('profileMessage').style.color = '#b42318'; }
+      finally { byId('profileSave').disabled = false; }
+    };
+    byId('logout').onclick = () => { sessionStorage.removeItem(tokenKey); token = ''; location.reload(); };
+    showMode('login');
+    if (token) api('/api/profile').then(openChat).catch(() => { sessionStorage.removeItem(tokenKey); token = ''; });
+  </script>
+</body>
+</html>

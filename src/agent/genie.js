@@ -1,0 +1,273 @@
+const conversations = new Map();
+const { dishesById, restaurants } = require('../data/catalog');
+const { createInterpreter } = require('./providers');
+const { handleMcp } = require('../mcp/server');
+
+function createGenie(commerce) {
+  const ai = createInterpreter();
+  const interpret = ai?.interpret;
+  function callMcp(name, args, profile, token) {
+    const response = handleMcp({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args || {} } }, commerce, profile, token);
+    const result = response.body?.result;
+    if (!result || result.isError) throw new Error(result?.content?.[0]?.text || response.body?.error?.message || 'MCP tool call failed');
+    return result.structuredContent;
+  }
+  function searchViaGemini(message, profile, token) {
+    return ai.search(message, (name, modelArgs) => {
+      const normalized = String(message).toLowerCase();
+      const priceMatch = normalized.match(/(?:under|below|within|₹|rs\.?\s*)\s*₹?\s*(\d+)|\b(\d+)\s*(?:ke\s*)?(?:under|se\s*kam|tak\s*ka)\b/);
+      const etaMatch = normalized.match(/\b(?:under|below|less than|se\s*kam)\s*(\d+)\s*(?:minutes?|mins?)\b|\b(\d+)\s*(?:minutes?|mins?|minute)\s*(?:se\s*kam|ke\s*andar)\b/);
+      const explicitPrice = priceMatch ? Number(priceMatch[1] || priceMatch[2]) : undefined;
+      const explicitEta = etaMatch ? Number(etaMatch[1] || etaMatch[2]) : undefined;
+      const args = { ...modelArgs, city: profile.city };
+      args.offset = 0;
+      args.limit = 30;
+      const explicitCuisine = [...new Set(restaurants.map((restaurant) => restaurant.cuisine))]
+        .find((cuisine) => normalized.includes(cuisine.toLowerCase()));
+      if (explicitCuisine) args.cuisine = explicitCuisine;
+      else delete args.cuisine;
+      args.max_price = explicitPrice ?? (Number.isFinite(Number(modelArgs.max_price)) ? Number(modelArgs.max_price) : profile.budget);
+      if (explicitPrice !== undefined) args.max_price = Math.min(args.max_price, explicitPrice);
+      if (explicitEta !== undefined) args.max_eta = Math.min(Number(modelArgs.max_eta) || explicitEta, explicitEta);
+      if (/spicy|hot|teekha/.test(normalized) && !/mild|less spicy/.test(normalized)) args.min_spice = Math.max(3, Number(args.min_spice) || 0);
+      if (/mild|less spicy/.test(normalized)) args.max_spice = Math.min(2, Number(args.max_spice) || 2);
+      if (/vegetarian|\bveg\b/.test(normalized) && !/non.?veg/.test(normalized)) args.veg = true;
+      return callMcp(name, args, profile, token);
+    });
+  }
+  function loadNextSearchPage(state, profile, token) {
+    const offset = (state.searchOffset || 0) + 30;
+    const page = callMcp('search_restaurants', { ...state.lastSearchArgs, offset, limit: 30 }, profile, token);
+    const seen = new Set((state.searchResults || []).map((item) => item.dish.id));
+    state.searchResults = [...(state.searchResults || []), ...page.filter((item) => !seen.has(item.dish.id))];
+    state.searchOffset = offset;
+    state.canContinue = page.length === 30;
+  }
+  function browseResponse(state, options, fullList = false) {
+    const numbered = options.map((item, index) => ({ ...item, option_number: fullList ? index + 1 : state.visibleCount - options.length + index + 1 }));
+    return {
+      reply: fullList
+        ? `Yeh aapke filters ke andar ${state.searchResults.length} matching options ki poori list hai. Kisi option ka number choose karein.`
+        : `Yeh agle ${options.length} options hain. Inme se number choose karein, ya 4 aur dekh lein.`,
+      options: numbered,
+      browse: { has_more: state.visibleCount < state.searchResults.length || state.canContinue, full_list: fullList },
+      trace: [],
+    };
+  }
+  function replyWithRules(message, profile, token, toolSearchResults) {
+    const text = String(message || '').trim();
+    const normalized = text.toLowerCase();
+    let state = conversations.get(token) || { stage: 'idle' };
+
+    const allergenGroups = [
+      { name: 'peanut', words: ['peanut', 'groundnut'] },
+      { name: 'tree_nut', words: ['tree nut', 'tree_nut', 'almond', 'cashew', 'walnut'] },
+      { name: 'gluten', words: ['gluten', 'wheat'] },
+      { name: 'dairy', words: ['dairy', 'milk'] },
+      { name: 'shellfish', words: ['shellfish', 'prawn', 'shrimp'] },
+      { name: 'soy', words: ['soy', 'soya'] },
+      { name: 'egg', words: ['egg'] },
+    ];
+    const allergenGroup = allergenGroups.find((group) => group.words.some((word) => normalized.includes(word)));
+    const asksAllergen = allergenGroup && /free|contain|allergen|safe|is this|is it|yeh|isme|is me|hai\??/.test(normalized);
+    if (asksAllergen) {
+      if (!state.dishId) return { reply: 'Kis dish ke baare mein pooch rahe hain? Dish ka naam bata dein.', trace: [] };
+      const catalogDish = dishesById.get(state.dishId);
+      const menu = catalogDish && callMcp('get_menu', { restaurant_id: catalogDish.restaurant_id }, profile, token);
+      const dish = menu?.dishes.find((item) => item.id === state.dishId);
+      if (!dish) return { reply: 'Is dish ki allergen details nahi mil paayi. Restaurant se confirm karna behtar hoga.', trace: ['get_menu'] };
+      const listed = (dish.allergens || []).map((item) => item.toLowerCase()).includes(allergenGroup.name);
+      const answer = listed
+        ? `${dish.name} ke dataset allergen record mein ${allergenGroup.name} listed hai, isliye yeh us allergen-free nahi hai.`
+        : `${dish.name} ke dataset allergen record mein ${allergenGroup.name} listed nahi hai. Cross-contact ki jaankari dataset mein nahi hai.`;
+      return { reply: `${answer} Kya ise cart mein add karun?`, trace: ['get_menu'] };
+    }
+
+    const asksOrderTracking = /^(?:time batao|eta batao|order ka (?:time|eta|status) batao|(?:mera|my) order (?:status|track) batao|track (?:my )?order|where is my order|order kahan hai|kab tak aayega)[?.! ]*$/.test(normalized);
+    if (asksOrderTracking) {
+      try {
+        const order = callMcp('track_order', state.lastOrderId ? { order_id: state.lastOrderId } : {}, profile, token);
+        const etaMinutes = Number.isFinite(state.lastEtaMinutes) ? state.lastEtaMinutes : order.eta_minutes;
+        const etaText = Number.isFinite(etaMinutes) ? `Estimated delivery time order place karte waqt ${etaMinutes} minutes tha.` : 'Mere paas is order ka ETA available nahi hai.';
+        const statusText = order.status === 'DELIVERED' ? 'Order deliver ho chuka hai.' : `Order status ${order.status} hai.`;
+        conversations.set(token, { ...state, stage: 'idle', lastOrderId: order.id });
+        return { reply: `${statusText} ${etaText}`, order, trace: ['track_order'] };
+      } catch (error) {
+        conversations.set(token, { stage: 'idle' });
+        return { reply: `Order track nahi kar paya: ${error.message}`, trace: ['track_order'] };
+      }
+    }
+
+    if (state.stage === 'browse' && /^(?:(?:show|dikhao|dikhana)\s+)?(?:poori|puri|full|all|saari|sab)\b.*(?:list|options?|results?)|^(?:show|dikhao)\s+all\b|^(?:list|options?|results?)\s+(?:poori|puri|all)$/i.test(normalized)) {
+      let pages = 0;
+      while (state.canContinue && pages < 100) { loadNextSearchPage(state, profile, token); pages++; }
+      state.visibleCount = state.searchResults.length;
+      conversations.set(token, state);
+      return browseResponse(state, state.searchResults, true);
+    }
+
+    if (state.stage === 'browse' && /^(?:aur(?:\s+4)?|4\s+aur|more|show\s+more|show\s+4\s+more|next(?:\s+4)?|aur\s+dikhao)\b/i.test(normalized)) {
+      const start = state.visibleCount || 0;
+      const target = start + 4;
+      while (target > state.searchResults.length && state.canContinue) loadNextSearchPage(state, profile, token);
+      const options = state.searchResults.slice(start, target);
+      state.visibleCount = start + options.length;
+      conversations.set(token, state);
+      if (!options.length) return { reply: 'Is search mein aur matching options nahi hain. Nayi preference ke saath search kar sakte hain.', trace: [] };
+      return browseResponse(state, options);
+    }
+
+    if (state.stage === 'browse') {
+      if (/^(?:yes|yeah|yep|haan|ha|हाँ|जी)\b/.test(normalized)) {
+        return { reply: 'Pehle dikhaye gaye options mein se number choose karein, ya 4 aur options dekhein.', trace: [] };
+      }
+      const selection = normalized.match(/^(?:(?:choose|select|option|number)\s*)?(\d{1,2}|d\d+)$/i);
+      const visible = state.searchResults.slice(0, state.visibleCount || 4);
+      let chosen = null;
+      if (selection) {
+        const value = selection[1];
+        chosen = /^d/i.test(value)
+          ? visible.find((item) => item.dish.id.toLowerCase() === value.toLowerCase())
+          : visible[Number(value) - 1];
+      } else {
+        const requestedName = normalized.replace(/^(?:choose|select)\s+/, '').trim();
+        const named = visible.filter((item) => item.dish.name.toLowerCase() === requestedName || item.dish.name.toLowerCase().includes(requestedName));
+        if (named.length === 1 && requestedName.length > 2) chosen = named[0];
+      }
+      if (chosen) {
+        conversations.set(token, { ...state, stage: 'add', dishId: chosen.dish.id, quantity: 1, lastEtaMinutes: chosen.eta.minutes, selectedRestaurant: chosen.restaurant.name });
+        return {
+          reply: `${chosen.dish.name} at ${chosen.restaurant.name}: ₹${chosen.dish.price}, spice ${chosen.dish.spice_level}/5, ETA ${chosen.eta.minutes} min. Ise cart mein add karun?`,
+          suggestion: { dish_id: chosen.dish.id, quantity: 1, restaurant: chosen.restaurant.name, price: chosen.dish.price, eta: chosen.eta },
+          trace: [],
+        };
+      }
+      if (/^(?:choose|select)\b/.test(normalized)) return { reply: 'Dikhaye gaye options mein se number ya dish ka naam choose karein.', trace: [] };
+    }
+
+    if (state.stage === 'add' && /^(?:make it|make that|quantity|do)\s+(?:two|2|three|3|four|4|\d+)\b/.test(normalized)) {
+      const quantityMatch = normalized.match(/\b(two|three|four|\d+)\b/);
+      const quantity = ({ two: 2, three: 3, four: 4 })[quantityMatch?.[1]] || Number(quantityMatch?.[1]) || 1;
+      conversations.set(token, { ...state, quantity });
+      return { reply: `Quantity ${quantity} set. Add this dish to your cart?`, suggestion: { dish_id: state.dishId, quantity }, trace: [] };
+    }
+    if (/^(?:swap|replace)\b/.test(normalized)) state = { ...state, replaceCart: true };
+    if (state.stage === 'idle' && /^(?:make it two|make it 2|swap (?:the )?.+|replace .+)/.test(normalized)) {
+      return { reply: 'Pehle kaunsi dish ya cart item change karni hai? Dish ka naam bata dein.', trace: [] };
+    }
+
+    if (/^(no|nope|nah|cancel|nahi|नहीं)\b/.test(normalized)) {
+      conversations.set(token, { stage: 'idle' });
+      return { reply: 'Theek hai, maine order place nahi kiya. Aap kuch aur dhoondhna chahenge?', trace: [] };
+    }
+    if (/^(yes|yeah|yep|haan|ha|हाँ|जी)\b/.test(normalized) && state.stage === 'idle') {
+      return { reply: 'Kis cheez ke liye haan? Pehle dish ya cuisine bataiye, phir main cart preview dikhaunga.', trace: [] };
+    }
+    if (/^(yes|yeah|yep|haan|ha|हाँ|जी)\b/.test(normalized) && state.stage === 'add') {
+      try {
+        const cartTool = state.replaceCart ? 'replace_cart' : 'add_to_cart';
+        if (cartTool === 'replace_cart') commerce.run(cartTool, { dish_id: state.dishId, quantity: state.quantity || 1 }, profile, token);
+        else callMcp(cartTool, { dish_id: state.dishId, quantity: state.quantity || 1 }, profile, token);
+        const preview = callMcp('preview_order', {}, profile, token);
+        conversations.set(token, { ...state, stage: 'place', confirmationId: preview.confirmation_id });
+        const cart = callMcp('view_cart', {}, profile, token);
+        return { reply: 'Yeh aapka cart preview hai. Details check karke batayein: order place karun?', preview: { ...preview, items: cart.items, eta_minutes: state.lastEtaMinutes }, trace: ['add_to_cart', 'view_cart', 'preview_order'] };
+      } catch (error) {
+        conversations.set(token, { stage: 'idle' });
+        return { reply: `I couldn't prepare that cart: ${error.message}. Please try another request.`, trace: ['add_to_cart'] };
+      }
+    }
+    if (/^(yes|yeah|yep|haan|ha|हाँ|जी)\b/.test(normalized) && state.stage === 'place') {
+      try {
+        const order = callMcp('place_order', { confirmation_id: state.confirmationId }, profile, token);
+        conversations.set(token, { stage: 'idle', lastOrderId: order.id, lastEtaMinutes: state.lastEtaMinutes });
+        return { reply: `Order placed. Order ID ${order.id}; status: ${order.status}.`, order, trace: ['place_order'] };
+      } catch (error) {
+        conversations.set(token, { stage: 'idle' });
+        return { reply: `I couldn't place the order: ${error.message}. Please review your cart and try again.`, trace: ['place_order'] };
+      }
+    }
+
+    if (state.stage !== 'idle') state = { ...state, stage: 'idle' };
+    if (normalized.length < 8 || /^(something(?: nice)?|anything|surprise me|food|hungry)$/.test(normalized)) {
+      return { reply: 'Kis type ka khana chahiye? Cuisine ya dish, budget, aur koi preference bata dein.', trace: [] };
+    }
+    const args = { ...(state.lastSearchArgs || {}), city: profile.city, max_price: profile.budget };
+    const budget = normalized.match(/(?:under|below|within|₹|rs\.?\s*)\s*₹?\s*(\d+)|\b(\d+)\s*(?:ke\s*)?(?:under|se\s*kam|tak\s*ka)\b/);
+    if (budget) args.max_price = Number(budget[1] || budget[2]);
+    const etaLimit = normalized.match(/\b(?:under|below|less than|se\s*kam)\s*(\d+)\s*(?:minutes?|mins?)\b|\b(\d+)\s*(?:minutes?|mins?|minute)\s*(?:se\s*kam|ke\s*andar)\b/);
+    if (etaLimit) args.max_eta = Number(etaLimit[1] || etaLimit[2]);
+    if (/mild|less spicy/.test(normalized)) args.max_spice = 2;
+    if (/spicy|hot|teekha/.test(normalized) && !/mild|less spicy/.test(normalized)) args.min_spice = 3;
+    const quantityMatch = normalized.match(/\b(\d+)\s+(?:(?:paneer|chicken|veg)\s+)?(?:orders?|plates?|items?|biryanis?|dosa|dosas|people|persons?)\b/);
+    const requestedQuantity = quantityMatch ? Number(quantityMatch[1]) : /\bfor two\b/.test(normalized) ? 2 : 1;
+    if (requestedQuantity >= 10 && /paneer biryani|paneer/.test(normalized)) {
+      return { reply: 'Is quantity ka order ₹2,000 se upar ja sakta hai. Kya aap itne bade order ke liye budget confirmation dena chahte hain?', requires_budget_confirmation: true, trace: [] };
+    }
+    if (/south indian/.test(normalized)) args.cuisine = 'South Indian';
+    else if (/chinese/.test(normalized)) args.cuisine = 'Chinese';
+    else if (/north indian/.test(normalized)) args.cuisine = 'North Indian';
+    else if (/italian/.test(normalized)) args.cuisine = 'Italian';
+    if (/vegetarian|\bveg\b/.test(normalized) && !/non.?veg/.test(normalized)) args.veg = true;
+    args.offset = 0;
+    args.limit = 30;
+    let matches = toolSearchResults || callMcp('search_restaurants', args, profile, token);
+    const requestedTerms = ['prawn', 'chicken biryani', 'egg fried rice', 'paneer biryani', 'paneer', 'dosa', 'dessert', 'chinese', 'jain'];
+    const namedTerm = /^(?:swap|replace)\b/.test(normalized) ? null : requestedTerms.find((term) => normalized.includes(term));
+    const namedMatches = namedTerm && !['chinese', 'jain', 'dessert'].includes(namedTerm)
+      ? matches.filter(({ dish }) => dish.name.toLowerCase().includes(namedTerm)) : matches;
+    const spiceMatches = [...namedMatches].sort((a, b) => a.eta.minutes - b.eta.minutes || (b.dish.rating || 0) - (a.dish.rating || 0));
+    if (namedTerm && !spiceMatches.length && /prawn|egg fried rice/.test(namedTerm)) {
+      return { reply: `Aapki allergy/profile ke kaaran ${namedTerm} safely recommend nahi kar sakta. Koi alternative cuisine chahiye?`, trace: ['search_restaurants'] };
+    }
+    matches = spiceMatches;
+    if (!matches.length) return { reply: 'Aapke profile aur filters ke andar safe option nahi mila. Budget ya cuisine badal kar try karein.', trace: ['search_restaurants'] };
+    const firstOptions = matches.slice(0, 4);
+    const browseState = {
+      ...state,
+      stage: 'browse',
+      searchResults: matches,
+      searchOffset: 0,
+      canContinue: matches.length === 30,
+      visibleCount: firstOptions.length,
+      lastSearchArgs: args,
+    };
+    conversations.set(token, browseState);
+    return {
+      reply: matches.length <= 4
+        ? `Yeh aapke filters ke andar sabhi ${matches.length} safe options hain. Inme se number choose karein.`
+        : 'Yeh pehle 4 safe options hain. Inme se number choose karein, ya 4 aur dekh lein.',
+      options: firstOptions.map((item, index) => ({ ...item, option_number: index + 1 })),
+      browse: { has_more: matches.length > firstOptions.length || browseState.canContinue, full_list: matches.length <= 4 },
+      trace: ['search_restaurants'],
+    };
+  }
+  async function reply(message, profile, token) {
+    if (!interpret) return replyWithRules(message, profile, token);
+    const state = conversations.get(token) || { stage: 'idle' };
+    const browseCommand = state.stage === 'browse' && /^(?:aur|4\s+aur|more|show\s+more|show\s+4\s+more|next|poori|puri|full|all|saari|sab|choose|select|option|number|show\s+(?:full|all|poori|puri))\b|^\d{1,2}$/i.test(String(message).trim());
+    if (browseCommand) return { ...replyWithRules(message, profile, token), ai_provider: 'local_browse' };
+    try {
+      const intent = await interpret(message, {
+        profile: { diet: profile.diet, allergens: profile.allergens, city: profile.city, budget: profile.budget },
+        stage: state.stage,
+        dishId: state.dishId,
+      });
+      let normalized = message;
+      if (intent.intent === 'YES') normalized = 'haan';
+      else if (intent.intent === 'NO') normalized = 'nahi';
+      else if (intent.intent === 'QUANTITY') normalized = `make it ${intent.quantity}`;
+      else if (intent.intent === 'SEARCH' && intent.query) normalized = intent.query;
+      else if (intent.intent === 'TRACKING') normalized = 'time batao';
+      const searched = intent.intent === 'SEARCH' ? await searchViaGemini(intent.query || normalized, profile, token) : null;
+      return { ...replyWithRules(normalized, profile, token, searched?.results), ai_provider: searched?.provider || intent.provider || 'gemini' };
+    } catch (error) {
+      // If Gemini is temporarily unavailable, preserve ordering while still applying code-level checks.
+      const reason = Number.isFinite(Number(error.status)) ? `http_${error.status}` : 'network_or_response_error';
+      return { ...replyWithRules(message, profile, token), ai_provider: 'rules_fallback', ai_fallback_reason: reason };
+    }
+  }
+  return { reply };
+}
+
+module.exports = { createGenie };

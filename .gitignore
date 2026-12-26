@@ -1,0 +1,6 @@
+node_modules/
+data/twiggy-store.json
+data/twiggy-store.json.tmp
+.env
+desktop.ini
+Thumbs.db
