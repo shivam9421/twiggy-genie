@@ -4,8 +4,18 @@ const { createInterpreter } = require('./providers');
 const { handleMcp } = require('../mcp/server');
 
 function createGenie(commerce) {
-  const isYes = (value) => /^(?:yes|yeah|yep|haan|ha|हाँ|जी|जी हाँ|हाँ जी)[?.! ]*$/i.test(value.trim());
-  const isNo = (value) => /^(?:no|nope|nah|cancel|nahi|नहीं)[?.! ]*$/i.test(value.trim());
+  const allergenGroups = [
+    { name: 'peanut', words: ['peanut', 'groundnut'] },
+    { name: 'tree_nut', words: ['tree nut', 'tree_nut', 'almond', 'cashew', 'walnut'] },
+    { name: 'gluten', words: ['gluten', 'wheat'] },
+    { name: 'dairy', words: ['dairy', 'milk'] },
+    { name: 'shellfish', words: ['shellfish', 'prawn', 'shrimp'] },
+    { name: 'soy', words: ['soy', 'soya'] },
+    { name: 'egg', words: ['egg'] },
+  ];
+  const allergenNamesIn = (value) => allergenGroups.filter((group) => group.words.some((word) => value.includes(word))).map((group) => group.name);
+  const isYes = (value) => /^(?:yes|yeah|yep|haan|ha|हाँ|जी)(?:\s+(?:please|kar do|kardo|kijiye|ji|जी))[?.! ]*$/i.test(value.trim()) || /^(?:yes|yeah|yep|haan|ha|हाँ|जी)[?.! ]*$/i.test(value.trim());
+  const isNo = (value) => /^(?:no|nope|nah|cancel|nahi|नहीं)(?:\s+(?:thanks|thank you|please|chahiye|kar do|karo|kijiye|ji|जी))[?.! ]*$/i.test(value.trim()) || /^(?:no|nope|nah|cancel|nahi|नहीं)[?.! ]*$/i.test(value.trim());
   const ai = createInterpreter();
   const interpret = ai?.interpret;
   function callMcp(name, args, profile, token) {
@@ -17,9 +27,9 @@ function createGenie(commerce) {
   function searchViaGemini(message, profile, token) {
     return ai.search(message, (name, modelArgs) => {
       const normalized = String(message).toLowerCase();
-      const priceText = normalized.replace(/(?:under|below|less than|se\s*kam)\s*\d+\s*(?:minutes?|mins?)\b/gi, ' ');
+      const priceText = normalized.replace(/(?:under|below|within|less than|se\s*kam)\s*\d+\s*(?:minutes?|mins?)\b/gi, ' ');
       const priceMatch = priceText.match(/(?:under|below|within|₹|rs\.?\s*)\s*₹?\s*(\d+)|\b(\d+)\s*(?:ke\s*)?(?:under|se\s*kam|tak\s*ka)\b/);
-      const etaMatch = normalized.match(/\b(?:under|below|less than|se\s*kam)\s*(\d+)\s*(?:minutes?|mins?)\b|\b(\d+)\s*(?:minutes?|mins?|minute)\s*(?:se\s*kam|ke\s*andar)\b/);
+      const etaMatch = normalized.match(/\b(?:under|below|within|less than|se\s*kam)\s*(\d+)\s*(?:minutes?|mins?)\b|\b(\d+)\s*(?:minutes?|mins?|minute)\s*(?:se\s*kam|ke\s*andar)\b/);
       const explicitPrice = priceMatch ? Number(priceMatch[1] || priceMatch[2]) : undefined;
       const explicitEta = etaMatch ? Number(etaMatch[1] || etaMatch[2]) : undefined;
       const args = { ...modelArgs, city: profile.city };
@@ -35,6 +45,9 @@ function createGenie(commerce) {
       if (/spicy|hot|teekha/.test(normalized) && !/mild|less spicy/.test(normalized)) args.min_spice = Math.max(3, Number(args.min_spice) || 0);
       if (/mild|less spicy/.test(normalized)) args.max_spice = Math.min(2, Number(args.max_spice) || 2);
       if (/vegetarian|\bveg\b/.test(normalized) && !/non.?veg/.test(normalized)) args.veg = true;
+      if (/(?:no|without|free|avoid|exclude)\s+(?:all\s+)?(?:peanuts?|groundnuts?|tree[ -]?nuts?|gluten|wheat|dairy|milk|shellfish|soy|soya|eggs?)/.test(normalized)) {
+        args.exclude_allergens = allergenNamesIn(normalized);
+      }
       return callMcp(name, args, profile, token);
     });
   }
@@ -62,17 +75,8 @@ function createGenie(commerce) {
     const normalized = text.toLowerCase();
     let state = conversations.get(token) || { stage: 'idle' };
 
-    const allergenGroups = [
-      { name: 'peanut', words: ['peanut', 'groundnut'] },
-      { name: 'tree_nut', words: ['tree nut', 'tree_nut', 'almond', 'cashew', 'walnut'] },
-      { name: 'gluten', words: ['gluten', 'wheat'] },
-      { name: 'dairy', words: ['dairy', 'milk'] },
-      { name: 'shellfish', words: ['shellfish', 'prawn', 'shrimp'] },
-      { name: 'soy', words: ['soy', 'soya'] },
-      { name: 'egg', words: ['egg'] },
-    ];
     const allergenGroup = allergenGroups.find((group) => group.words.some((word) => normalized.includes(word)));
-    const asksAllergen = allergenGroup && /free|contain|allergen|safe|is this|is it|yeh|isme|is me|hai\??/.test(normalized);
+    const asksAllergen = allergenGroup && (/(?:is this|is it|yeh|isme|is me|hai\??|does .+ contain|contain .+\?)/.test(normalized) || /\?$/.test(normalized)) && !/\b(?:lunch|dinner|breakfast|food|meal)\b/.test(normalized);
     if (asksAllergen) {
       if (!state.dishId) return { reply: 'Kis dish ke baare mein pooch rahe hain? Dish ka naam bata dein.', trace: [] };
       const catalogDish = dishesById.get(state.dishId);
@@ -144,10 +148,11 @@ function createGenie(commerce) {
         if (named.length === 1 && requestedName.length > 2) chosen = named[0];
       }
       if (chosen) {
-        conversations.set(token, { ...state, stage: 'add', dishId: chosen.dish.id, quantity: 1, lastEtaMinutes: chosen.eta.minutes, selectedRestaurant: chosen.restaurant.name });
+        const requestedQuantity = Number(state.requestedQuantity) || 1;
+        conversations.set(token, { ...state, stage: 'add', dishId: chosen.dish.id, quantity: requestedQuantity, lastEtaMinutes: chosen.eta.minutes, selectedRestaurant: chosen.restaurant.name });
         return {
           reply: `${chosen.dish.name} at ${chosen.restaurant.name}: ₹${chosen.dish.price}, spice ${chosen.dish.spice_level}/5, ETA ${chosen.eta.minutes} min. Ise cart mein add karun?`,
-          suggestion: { dish_id: chosen.dish.id, quantity: 1, restaurant: chosen.restaurant.name, price: chosen.dish.price, eta: chosen.eta },
+          suggestion: { dish_id: chosen.dish.id, quantity: requestedQuantity, restaurant: chosen.restaurant.name, price: chosen.dish.price, eta: chosen.eta },
           trace: [],
         };
       }
@@ -166,6 +171,11 @@ function createGenie(commerce) {
     }
 
     if (isNo(normalized)) {
+      if (state.stage === 'large_confirm') {
+        callMcp('clear_cart', {}, profile, token);
+        conversations.set(token, { stage: 'idle' });
+        return { reply: 'Theek hai, bada order cancel karke cart khaali kar diya.', trace: ['clear_cart'] };
+      }
       conversations.set(token, { stage: 'idle' });
       return { reply: 'Theek hai, maine order place nahi kiya. Aap kuch aur dhoondhna chahenge?', trace: [] };
     }
@@ -218,10 +228,10 @@ function createGenie(commerce) {
       return { reply: 'Kis type ka khana chahiye? Cuisine ya dish, budget, aur koi preference bata dein.', trace: [] };
     }
     const args = { ...(state.lastSearchArgs || {}), city: profile.city, max_price: profile.budget };
-    const priceText = normalized.replace(/(?:under|below|less than|se\s*kam)\s*\d+\s*(?:minutes?|mins?)\b/gi, ' ');
+    const priceText = normalized.replace(/(?:under|below|within|less than|se\s*kam)\s*\d+\s*(?:minutes?|mins?)\b/gi, ' ');
     const budget = priceText.match(/(?:under|below|within|₹|rs\.?\s*)\s*₹?\s*(\d+)|\b(\d+)\s*(?:ke\s*)?(?:under|se\s*kam|tak\s*ka)\b/);
     if (budget) args.max_price = Number(budget[1] || budget[2]);
-    const etaLimit = normalized.match(/\b(?:under|below|less than|se\s*kam)\s*(\d+)\s*(?:minutes?|mins?)\b|\b(\d+)\s*(?:minutes?|mins?|minute)\s*(?:se\s*kam|ke\s*andar)\b/);
+    const etaLimit = normalized.match(/\b(?:under|below|within|less than|se\s*kam)\s*(\d+)\s*(?:minutes?|mins?)\b|\b(\d+)\s*(?:minutes?|mins?|minute)\s*(?:se\s*kam|ke\s*andar)\b/);
     if (etaLimit) args.max_eta = Number(etaLimit[1] || etaLimit[2]);
     if (/mild|less spicy/.test(normalized)) args.max_spice = 2;
     if (/spicy|hot|teekha/.test(normalized) && !/mild|less spicy/.test(normalized)) args.min_spice = 3;
@@ -235,13 +245,17 @@ function createGenie(commerce) {
     else if (/north indian/.test(normalized)) args.cuisine = 'North Indian';
     else if (/italian/.test(normalized)) args.cuisine = 'Italian';
     if (/vegetarian|\bveg\b/.test(normalized) && !/non.?veg/.test(normalized)) args.veg = true;
+    if (/(?:no|without|free|avoid|exclude)\s+(?:all\s+)?(?:peanuts?|groundnuts?|tree[ -]?nuts?|gluten|wheat|dairy|milk|shellfish|soy|soya|eggs?)/.test(normalized)) {
+      args.exclude_allergens = allergenNamesIn(normalized);
+    }
     args.offset = 0;
     args.limit = 30;
-    let matches = toolSearchResults || callMcp('search_restaurants', args, profile, token);
     const requestedTerms = ['prawn', 'chicken biryani', 'egg fried rice', 'paneer biryani', 'paneer', 'dosa', 'dessert', 'chinese', 'jain'];
     const namedTerm = /^(?:swap|replace)\b/.test(normalized) ? null : requestedTerms.find((term) => normalized.includes(term));
+    if (namedTerm && !['chinese', 'jain', 'dessert'].includes(namedTerm)) args.dish_name = namedTerm;
+    const requestedMatches = toolSearchResults || callMcp('search_restaurants', args, profile, token);
     const namedMatches = namedTerm && !['chinese', 'jain', 'dessert'].includes(namedTerm)
-      ? matches.filter(({ dish }) => dish.name.toLowerCase().includes(namedTerm)) : matches;
+      ? requestedMatches.filter(({ dish }) => dish.name.toLowerCase().includes(namedTerm)) : requestedMatches;
     const spiceMatches = [...namedMatches].sort((a, b) => a.eta.minutes - b.eta.minutes || (b.dish.rating || 0) - (a.dish.rating || 0));
     if (namedTerm && !spiceMatches.length && /prawn|egg fried rice/.test(namedTerm)) {
       return { reply: `Aapki allergy/profile ke kaaran ${namedTerm} safely recommend nahi kar sakta. Koi alternative cuisine chahiye?`, trace: ['search_restaurants'] };
@@ -257,6 +271,7 @@ function createGenie(commerce) {
       canContinue: matches.length === 30,
       visibleCount: firstOptions.length,
       lastSearchArgs: args,
+      requestedQuantity,
     };
     conversations.set(token, browseState);
     return {

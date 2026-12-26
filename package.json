@@ -1,1 +1,1 @@
-{"name":"twiggy-genie","version":"1.0.0","private":false,"description":"Twiggy commerce API and MCP server","scripts":{"start":"node src/server.js","eval":"node scripts/eval.js"},"engines":{"node":">=18"},"dependencies":{"@google/genai":"^3.12.0","dotenv":"^18.0.10"}}
+{"name":"twiggy-genie","version":"1.0.0","private":false,"description":"Twiggy commerce API and MCP server","scripts":{"start":"node src/server.js","eval":"node scripts/eval.js","test":"node --test"},"engines":{"node":">=18"},"dependencies":{"@google/genai":"^3.12.0","dotenv":"^18.0.10"}}

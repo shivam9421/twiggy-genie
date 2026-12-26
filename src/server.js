@@ -22,7 +22,7 @@ if(p==='/api/profile'&&req.method==='PUT'){try{return send(res,200,updateProfile
 if(p.startsWith('/api/eval/orders/')&&p.endsWith('/advance')&&req.method==='POST'){try{return send(res,200,commerce.advanceOrder(p.split('/')[4],token))}catch(e){return send(res,400,{error:e.message})}}
 if(p==='/api/search')return send(res,200,commerce.run('search_restaurants',Object.fromEntries(new URL(req.url,'http://x').searchParams),u,token));
 if(p==='/mcp'){const response=handleMcp(b,commerce,u,token);if(response.body===null){res.writeHead(response.status);return res.end()}return send(res,response.status,response.body)}
-if(p==='/api/genie'&&req.method==='POST')return send(res,200,await genie.reply(b.message,u,token));
+if(p==='/api/genie'&&req.method==='POST'){try{if(typeof b.message!=='string')return send(res,400,{error:'message must be a string'});return send(res,200,await genie.reply(b.message,u,token))}catch(error){return send(res,500,{error:'Genie request failed'})}}
 send(res,404,{error:'Not found'})});
 if (require.main === module) server.listen(process.env.PORT || 3000, () => console.log('Twiggy API listening on ' + (process.env.PORT || 3000)));
 module.exports = { server };
