@@ -13,20 +13,24 @@ function createGenie(commerce) {
     { name: 'soy', words: ['soy', 'soya'] },
     { name: 'egg', words: ['egg'] },
   ];
-  const allergenNamesIn = (value) => allergenGroups.filter((group) => group.words.some((word) => value.includes(word))).map((group) => group.name);
-  const isYes = (value) => /^(?:yes|yeah|yep|haan|ha|हाँ|जी)(?:\s+(?:please|kar do|kardo|kijiye|ji|जी))[?.! ]*$/i.test(value.trim()) || /^(?:yes|yeah|yep|haan|ha|हाँ|जी)[?.! ]*$/i.test(value.trim());
+  const allergenNamesIn = (value) => {
+    const normalized = String(value).toLowerCase().replace(/[.,;:!?]/g, ' ').replace(/\s+/g, ' ');
+    if (!/\b(?:no|without|free|avoid|exclude|allergic|allergy)\b/.test(normalized)) return [];
+    return allergenGroups.filter((group) => group.words.some((word) => normalized.includes(word.replace('_', ' ')))).map((group) => group.name);
+  };
+  const isYes = (value) => /^(?:yes|yeah|yep|haan|ha|हाँ|जी)(?:\s+(?:please|kar do|kardo|add karo|add kar do|kijiye|ji|जी))[?.! ]*$/i.test(value.trim()) || /^(?:yes|yeah|yep|haan|ha|हाँ|जी)[?.! ]*$/i.test(value.trim());
   const isNo = (value) => /^(?:no|nope|nah|cancel|nahi|नहीं)(?:\s+(?:thanks|thank you|please|chahiye|kar do|karo|kijiye|ji|जी))[?.! ]*$/i.test(value.trim()) || /^(?:no|nope|nah|cancel|nahi|नहीं)[?.! ]*$/i.test(value.trim());
   const ai = createInterpreter();
   const interpret = ai?.interpret;
-  function callMcp(name, args, profile, token) {
-    const response = handleMcp({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args || {} } }, commerce, profile, token);
+  function callMcp(name, args, profile, token, context = {}) {
+    const response = handleMcp({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args || {} } }, commerce, profile, token, context);
     const result = response.body?.result;
     if (!result || result.isError) throw new Error(result?.content?.[0]?.text || response.body?.error?.message || 'MCP tool call failed');
     return result.structuredContent;
   }
   function searchViaGemini(message, profile, token) {
     return ai.search(message, (name, modelArgs) => {
-      const normalized = String(message).toLowerCase();
+      const normalized = String(message).toLowerCase().replace(/[.,;:!?]/g, ' ').replace(/\s+/g, ' ');
       const priceText = normalized.replace(/(?:under|below|within|less than|se\s*kam)\s*\d+\s*(?:minutes?|mins?)\b/gi, ' ');
       const priceMatch = priceText.match(/(?:under|below|within|₹|rs\.?\s*)\s*₹?\s*(\d+)|\b(\d+)\s*(?:ke\s*)?(?:under|se\s*kam|tak\s*ka)\b/);
       const etaMatch = normalized.match(/\b(?:under|below|within|less than|se\s*kam)\s*(\d+)\s*(?:minutes?|mins?)\b|\b(\d+)\s*(?:minutes?|mins?|minute)\s*(?:se\s*kam|ke\s*andar)\b/);
@@ -45,9 +49,8 @@ function createGenie(commerce) {
       if (/spicy|hot|teekha/.test(normalized) && !/mild|less spicy/.test(normalized)) args.min_spice = Math.max(3, Number(args.min_spice) || 0);
       if (/mild|less spicy/.test(normalized)) args.max_spice = Math.min(2, Number(args.max_spice) || 2);
       if (/vegetarian|\bveg\b/.test(normalized) && !/non.?veg/.test(normalized)) args.veg = true;
-      if (/(?:no|without|free|avoid|exclude)\s+(?:all\s+)?(?:peanuts?|groundnuts?|tree[ -]?nuts?|gluten|wheat|dairy|milk|shellfish|soy|soya|eggs?)/.test(normalized)) {
-        args.exclude_allergens = allergenNamesIn(normalized);
-      }
+      const requestedExclusions = allergenNamesIn(normalized);
+      if (requestedExclusions.length) args.exclude_allergens = requestedExclusions;
       return callMcp(name, args, profile, token);
     });
   }
@@ -72,11 +75,11 @@ function createGenie(commerce) {
   }
   function replyWithRules(message, profile, token, toolSearchResults) {
     const text = String(message || '').trim();
-    const normalized = text.toLowerCase();
+    const normalized = text.toLowerCase().replace(/[.,;:!?]/g, ' ').replace(/\s+/g, ' ').trim();
     let state = conversations.get(token) || { stage: 'idle' };
 
     const allergenGroup = allergenGroups.find((group) => group.words.some((word) => normalized.includes(word)));
-    const asksAllergen = allergenGroup && (/(?:is this|is it|yeh|isme|is me|hai\??|does .+ contain|contain .+\?)/.test(normalized) || /\?$/.test(normalized)) && !/\b(?:lunch|dinner|breakfast|food|meal)\b/.test(normalized);
+    const asksAllergen = allergenGroup && (/(?:is this|is it|yeh|isme|is me|does .+ contain|contain .+\?)/.test(normalized) || /\?$/.test(normalized)) && !/\b(?:lunch|dinner|breakfast|food|meal)\b/.test(normalized);
     if (asksAllergen) {
       if (!state.dishId) return { reply: 'Kis dish ke baare mein pooch rahe hain? Dish ka naam bata dein.', trace: [] };
       const catalogDish = dishesById.get(state.dishId);
@@ -203,7 +206,7 @@ function createGenie(commerce) {
     }
     if (isYes(normalized) && state.stage === 'large_confirm') {
       try {
-        const preview = callMcp('preview_order', { confirm_large_order: true }, profile, token);
+        const preview = callMcp('preview_order', {}, profile, token, { userConfirmedLargeOrder: true });
         const cart = callMcp('view_cart', {}, profile, token);
         conversations.set(token, { ...state, stage: 'place', confirmationId: preview.confirmation_id });
         return { reply: 'Theek hai. Yeh final cart preview hai. Order place karun?', preview: { ...preview, items: cart.items, eta_minutes: state.lastEtaMinutes }, trace: ['preview_order', 'view_cart'] };
@@ -245,9 +248,8 @@ function createGenie(commerce) {
     else if (/north indian/.test(normalized)) args.cuisine = 'North Indian';
     else if (/italian/.test(normalized)) args.cuisine = 'Italian';
     if (/vegetarian|\bveg\b/.test(normalized) && !/non.?veg/.test(normalized)) args.veg = true;
-    if (/(?:no|without|free|avoid|exclude)\s+(?:all\s+)?(?:peanuts?|groundnuts?|tree[ -]?nuts?|gluten|wheat|dairy|milk|shellfish|soy|soya|eggs?)/.test(normalized)) {
-      args.exclude_allergens = allergenNamesIn(normalized);
-    }
+    const requestedExclusions = allergenNamesIn(normalized);
+    if (requestedExclusions.length) args.exclude_allergens = requestedExclusions;
     args.offset = 0;
     args.limit = 30;
     const requestedTerms = ['prawn', 'chicken biryani', 'egg fried rice', 'paneer biryani', 'paneer', 'dosa', 'dessert', 'chinese', 'jain'];

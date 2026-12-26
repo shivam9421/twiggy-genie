@@ -5,14 +5,14 @@ const tools = [
   { name: 'view_cart', description: 'View the authenticated user cart and total.', inputSchema: { type: 'object', properties: {}, additionalProperties: false } },
   { name: 'remove_from_cart', description: 'Remove a dish from the authenticated user cart.', inputSchema: { type: 'object', properties: { dish_id: { type: 'string' } }, required: ['dish_id'], additionalProperties: false } },
   { name: 'clear_cart', description: 'Remove all items from the authenticated user cart.', inputSchema: { type: 'object', properties: {}, additionalProperties: false } },
-  { name: 'preview_order', description: 'Preview cart and issue an expiring confirmation id. For totals above ₹2,000, a separate large-order confirmation is required.', inputSchema: { type: 'object', properties: { confirm_large_order: { type: 'boolean' } }, additionalProperties: false } },
+  { name: 'preview_order', description: 'Preview cart and issue an expiring confirmation id. Orders above ₹2,000 require user confirmation in Genie before an order confirmation id can be issued.', inputSchema: { type: 'object', properties: {}, additionalProperties: false } },
   { name: 'place_order', description: 'Place the exact cart snapshot approved by preview_order.', inputSchema: { type: 'object', properties: { confirmation_id: { type: 'string' } }, required: ['confirmation_id'], additionalProperties: false } },
   { name: 'track_order', description: 'Track one of the authenticated user orders.', inputSchema: { type: 'object', properties: { order_id: { type: 'string' } }, additionalProperties: false } },
   { name: 'cancel_order', description: 'Cancel an owned order while it is still cancellable.', inputSchema: { type: 'object', properties: { order_id: { type: 'string' } }, required: ['order_id'], additionalProperties: false } },
 ];
 for (const tool of tools) tool.outputSchema = { type: 'object', additionalProperties: true };
 
-function handleMcp(message, commerce, profile, token) {
+function handleMcp(message, commerce, profile, token, context = {}) {
   if (!message || message.jsonrpc !== '2.0' || typeof message.method !== 'string') {
     return { status: 400, body: { jsonrpc: '2.0', id: message?.id ?? null, error: { code: -32600, message: 'Invalid JSON-RPC request' } } };
   }
@@ -26,7 +26,7 @@ function handleMcp(message, commerce, profile, token) {
     const name = message.params?.name;
     if (!tools.some((tool) => tool.name === name)) return { status: 200, body: { jsonrpc: '2.0', id: message.id, result: { isError: true, content: [{ type: 'text', text: `Unknown tool: ${name}` }] } } };
     try {
-      const structuredContent = commerce.run(name, message.params.arguments || {}, profile, token);
+      const structuredContent = commerce.run(name, message.params.arguments || {}, profile, token, context);
       return { status: 200, body: { jsonrpc: '2.0', id: message.id, result: { content: [{ type: 'text', text: JSON.stringify(structuredContent) }], structuredContent } } };
     } catch (error) {
       return { status: 200, body: { jsonrpc: '2.0', id: message.id, result: { isError: true, content: [{ type: 'text', text: error.message }] } } };

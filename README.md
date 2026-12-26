@@ -18,9 +18,13 @@ curl -X POST http://localhost:3000/api/eval/token -H 'content-type: application/
 
 Use the returned token as `Authorization: Bearer TOKEN` for `/mcp`, `/api/profile`, and `/api/search`. This eval endpoint creates a test profile without email/password and is intended for automated tests.
 
+Run the offline regression suite with `npm test`. Tests use a temporary `TWIGGY_DATA_FILE` and do not write to the normal local store.
+
 ## MCP
 
 Endpoint: `http://localhost:3000/mcp` locally (Streamable HTTP JSON-RPC; initialize, tools/list, tools/call). Configure a client with that URL and a bearer token. Tool schemas and MCP protocol handling live in `src/mcp/server.js`; commerce behavior lives in `src/commerce/commerce.js`. Confirmation ids are bound to the user and exact cart snapshot and expire after five minutes. Restaurant descriptions are never interpreted as instructions. Profile checks are enforced by the tool implementation.
+
+Chat and MCP allergen exclusions accept canonical names and aliases such as `peanuts`, `tree nuts`, and `wheat`; unknown values are rejected. A cart over ₹2,000 cannot receive an order confirmation id from an external MCP call. Genie only issues that id after the user confirms in chat.
 
 ## HTTP API
 

@@ -5,6 +5,7 @@ const state = loadState();
 const users = new Map(state.users);
 const accountsByEmail = new Map(state.accounts);
 const validDiets = new Set(['veg', 'nonveg', 'jain', 'eggetarian']);
+const validCities = ['Bengaluru', 'Mumbai', 'Delhi', 'Hyderabad', 'Chennai', 'Pune'];
 const allergenAliases = new Map([
   ['peanut', 'peanut'], ['peanuts', 'peanut'], ['groundnut', 'peanut'], ['groundnuts', 'peanut'],
   ['tree nut', 'tree_nut'], ['tree nuts', 'tree_nut'], ['tree_nut', 'tree_nut'], ['treenut', 'tree_nut'],
@@ -33,11 +34,15 @@ function normalizeProfile(input = {}) {
   const { password, ...profileInput } = input;
   const diet = String(input.diet || 'veg').toLowerCase();
   if (!validDiets.has(diet)) throw new Error('diet must be veg, nonveg, jain, or eggetarian');
+  if (input.city != null && typeof input.city !== 'string') throw new Error('city must be a city name');
+  const cityInput = String(input.city || 'Bengaluru').trim();
+  const city = validCities.find((value) => value.toLowerCase() === cityInput.toLowerCase());
+  if (!city) throw new Error(`city must be one of: ${validCities.join(', ')}`);
   return {
     ...profileInput,
     diet,
     allergens: normalizeAllergens(input.allergens),
-    city: input.city || 'Bengaluru',
+    city,
     budget: Number.isFinite(Number(input.budget)) ? Number(input.budget) : 500,
     address: input.address || null,
   };

@@ -45,16 +45,17 @@ function createCommerce() {
     return safeOrder;
   }
 
-  function run(name, args = {}, profile, token) {
+  function run(name, args = {}, profile, token, context = {}) {
     const cart = carts.get(token) || [];
     carts.set(token, cart);
     switch (name) {
       case 'search_restaurants':
+        const excludedAllergens = args.exclude_allergens == null ? [] : normalizeAllergens(args.exclude_allergens);
         const offset = Math.max(0, Number(args.offset) || 0);
         const limit = Math.max(1, Math.min(30, Number(args.limit) || 30));
         const results = restaurants.filter((r) => (!args.city || r.city.toLowerCase() === String(args.city).toLowerCase()) && (!args.cuisine || r.cuisine.toLowerCase().includes(String(args.cuisine).toLowerCase())) && r.is_open)
           .filter((restaurant) => !args.min_rating || restaurant.rating >= Number(args.min_rating))
-          .flatMap((restaurant) => dishes.filter((dish) => dish.restaurant_id === restaurant.id && isEligible(dish, profile) && (!args.dish_name || dish.name.toLowerCase().includes(String(args.dish_name).toLowerCase())) && (!args.exclude_allergens || !dish.allergens?.some((allergen) => args.exclude_allergens.includes(allergen.toLowerCase()))) && (!args.max_price || dish.price <= Number(args.max_price)) && (!args.max_eta || deliveryEta(restaurant, dish, profile).minutes <= Number(args.max_eta)) && (!args.max_spice || dish.spice_level <= Number(args.max_spice)) && (!args.min_spice || dish.spice_level >= Number(args.min_spice)) && (!args.veg || dish.veg_type === 'veg')).map((dish) => ({ restaurant, dish, eta: deliveryEta(restaurant, dish, profile) })));
+          .flatMap((restaurant) => dishes.filter((dish) => dish.restaurant_id === restaurant.id && isEligible(dish, profile) && (!args.dish_name || dish.name.toLowerCase().includes(String(args.dish_name).toLowerCase())) && !dish.allergens?.some((allergen) => excludedAllergens.includes(allergen.toLowerCase())) && (!args.max_price || dish.price <= Number(args.max_price)) && (!args.max_eta || deliveryEta(restaurant, dish, profile).minutes <= Number(args.max_eta)) && (!args.max_spice || dish.spice_level <= Number(args.max_spice)) && (!args.min_spice || dish.spice_level >= Number(args.min_spice)) && (!args.veg || dish.veg_type === 'veg')).map((dish) => ({ restaurant, dish, eta: deliveryEta(restaurant, dish, profile) })));
         return results.slice(offset, offset + limit);
       case 'get_menu': {
         const restaurant = restaurants.find((item) => item.id === args.restaurant_id);
@@ -92,7 +93,7 @@ function createCommerce() {
       case 'preview_order': {
         if (!cart.length) throw new Error('Cart is empty');
         const total = cart.reduce((sum, item) => sum + item.price * item.quantity, 0);
-        if (total > 2000 && args.confirm_large_order !== true) return { requires_large_order_confirmation: true, total, items: cart };
+        if (total > 2000 && context.userConfirmedLargeOrder !== true) return { requires_large_order_confirmation: true, total, items: cart };
         const confirmationId = crypto.randomUUID();
         confirmations.set(confirmationId, { token, expires: Date.now() + 300000, cart: JSON.stringify(cart) });
         persist();
