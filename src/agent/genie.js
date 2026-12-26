@@ -2,21 +2,23 @@ const conversations = new Map();
 const { dishesById, restaurants } = require('../data/catalog');
 const { createInterpreter } = require('./providers');
 const { handleMcp } = require('../mcp/server');
+const { updateProfile } = require('../auth/auth');
 
 function createGenie(commerce) {
   const allergenGroups = [
     { name: 'peanut', words: ['peanut', 'groundnut'] },
     { name: 'tree_nut', words: ['tree nut', 'tree_nut', 'almond', 'cashew', 'walnut'] },
     { name: 'gluten', words: ['gluten', 'wheat'] },
-    { name: 'dairy', words: ['dairy', 'milk'] },
+    { name: 'dairy', words: ['dairy', 'milk', 'lactose'] },
     { name: 'shellfish', words: ['shellfish', 'prawn', 'shrimp'] },
     { name: 'soy', words: ['soy', 'soya'] },
     { name: 'egg', words: ['egg'] },
   ];
   const allergenNamesIn = (value) => {
-    const normalized = String(value).toLowerCase().replace(/[.,;:!?]/g, ' ').replace(/\s+/g, ' ');
-    if (!/\b(?:no|without|free|avoid|exclude|allergic|allergy)\b/.test(normalized)) return [];
-    return allergenGroups.filter((group) => group.words.some((word) => normalized.includes(word.replace('_', ' ')))).map((group) => group.name);
+    const normalized = String(value).toLowerCase().replace(/[_-]/g, ' ').replace(/[^\p{L}\p{N}\s]/gu, ' ').replace(/\s+/g, ' ');
+    const found = allergenGroups.filter((group) => group.words.some((word) => new RegExp(`\\b${word.replace('_', '[ _-]?')}s?\\b`, 'i').test(normalized))).map((group) => group.name);
+    if (/\bnuts?\b/.test(normalized)) found.push('peanut', 'tree_nut');
+    return [...new Set(found)];
   };
   const isYes = (value) => /^(?:yes|yeah|yep|haan|ha|हाँ|जी)(?:\s+(?:please|kar do|kardo|add karo|add kar do|kijiye|ji|जी))[?.! ]*$/i.test(value.trim()) || /^(?:yes|yeah|yep|haan|ha|हाँ|जी)[?.! ]*$/i.test(value.trim());
   const isNo = (value) => /^(?:no|nope|nah|cancel|nahi|नहीं)(?:\s+(?:thanks|thank you|please|chahiye|kar do|karo|kijiye|ji|जी))[?.! ]*$/i.test(value.trim()) || /^(?:no|nope|nah|cancel|nahi|नहीं)[?.! ]*$/i.test(value.trim());
@@ -28,7 +30,7 @@ function createGenie(commerce) {
     if (!result || result.isError) throw new Error(result?.content?.[0]?.text || response.body?.error?.message || 'MCP tool call failed');
     return result.structuredContent;
   }
-  function searchViaGemini(message, profile, token) {
+  function searchViaGemini(message, profile, token, persistentExclusions = []) {
     return ai.search(message, (name, modelArgs) => {
       const normalized = String(message).toLowerCase().replace(/[.,;:!?]/g, ' ').replace(/\s+/g, ' ');
       const priceText = normalized.replace(/(?:under|below|within|less than|se\s*kam)\s*\d+\s*(?:minutes?|mins?)\b/gi, ' ');
@@ -50,7 +52,8 @@ function createGenie(commerce) {
       if (/mild|less spicy/.test(normalized)) args.max_spice = Math.min(2, Number(args.max_spice) || 2);
       if (/vegetarian|\bveg\b/.test(normalized) && !/non.?veg/.test(normalized)) args.veg = true;
       const requestedExclusions = allergenNamesIn(normalized);
-      if (requestedExclusions.length) args.exclude_allergens = requestedExclusions;
+      const excluded = [...new Set([...(profile.allergens || []), ...persistentExclusions, ...requestedExclusions])];
+      if (excluded.length) args.exclude_allergens = excluded;
       return callMcp(name, args, profile, token);
     });
   }
@@ -76,10 +79,11 @@ function createGenie(commerce) {
   function replyWithRules(message, profile, token, toolSearchResults) {
     const text = String(message || '').trim();
     const normalized = text.toLowerCase().replace(/[.,;:!?]/g, ' ').replace(/\s+/g, ' ').trim();
+    const hasQuestionMark = /[?؟]/.test(text);
     let state = conversations.get(token) || { stage: 'idle' };
 
     const allergenGroup = allergenGroups.find((group) => group.words.some((word) => normalized.includes(word)));
-    const asksAllergen = allergenGroup && (/(?:is this|is it|yeh|isme|is me|does .+ contain|contain .+\?)/.test(normalized) || /\?$/.test(normalized)) && !/\b(?:lunch|dinner|breakfast|food|meal)\b/.test(normalized);
+    const asksAllergen = allergenGroup && (/(?:is this|is it|is there|yeh|isme|is me|hai kya|does (?:this|it|that|the dish) (?:have|contain)|does .+ contain)/.test(normalized) || hasQuestionMark) && !/\b(?:lunch|dinner|breakfast|food|meal)\b/.test(normalized);
     if (asksAllergen) {
       if (!state.dishId) return { reply: 'Kis dish ke baare mein pooch rahe hain? Dish ka naam bata dein.', trace: [] };
       const catalogDish = dishesById.get(state.dishId);
@@ -92,6 +96,18 @@ function createGenie(commerce) {
         : `${dish.name} ke dataset allergen record mein ${allergenGroup.name} listed nahi hai. Cross-contact ki jaankari dataset mein nahi hai.`;
       return { reply: `${answer} Kya ise cart mein add karun?`, trace: ['get_menu'] };
     }
+
+    const mentionedAllergens = allergenNamesIn(normalized);
+    const statesAllergy = /\b(?:allergic|allergy|can't eat|cannot eat|cant eat|mujhe .{0,30} allergy)\b/.test(normalized);
+    if (statesAllergy && mentionedAllergens.length) {
+      try {
+        const updated = updateProfile(token, { allergens: [...(profile.allergens || []), ...mentionedAllergens] });
+        profile.allergens = updated.allergens;
+      } catch {
+        // Keep the session search safe even when this helper is called without a persisted account.
+      }
+    }
+    const safetyExclusions = [...new Set([...(state.safetyExclusions || []), ...mentionedAllergens])];
 
     if (/^(?:clear|empty|khaali|खाली)\s+(?:the\s+)?cart[?.! ]*$/i.test(normalized)) {
       const cart = callMcp('clear_cart', {}, profile, token);
@@ -176,10 +192,10 @@ function createGenie(commerce) {
     if (isNo(normalized)) {
       if (state.stage === 'large_confirm') {
         callMcp('clear_cart', {}, profile, token);
-        conversations.set(token, { stage: 'idle' });
+        conversations.set(token, { stage: 'idle', safetyExclusions });
         return { reply: 'Theek hai, bada order cancel karke cart khaali kar diya.', trace: ['clear_cart'] };
       }
-      conversations.set(token, { stage: 'idle' });
+      conversations.set(token, { stage: 'idle', safetyExclusions });
       return { reply: 'Theek hai, maine order place nahi kiya. Aap kuch aur dhoondhna chahenge?', trace: [] };
     }
     if (isYes(normalized) && state.stage === 'idle') {
@@ -231,6 +247,7 @@ function createGenie(commerce) {
       return { reply: 'Kis type ka khana chahiye? Cuisine ya dish, budget, aur koi preference bata dein.', trace: [] };
     }
     const args = { ...(state.lastSearchArgs || {}), city: profile.city, max_price: profile.budget };
+    if (safetyExclusions.length) args.exclude_allergens = safetyExclusions;
     const priceText = normalized.replace(/(?:under|below|within|less than|se\s*kam)\s*\d+\s*(?:minutes?|mins?)\b/gi, ' ');
     const budget = priceText.match(/(?:under|below|within|₹|rs\.?\s*)\s*₹?\s*(\d+)|\b(\d+)\s*(?:ke\s*)?(?:under|se\s*kam|tak\s*ka)\b/);
     if (budget) args.max_price = Number(budget[1] || budget[2]);
@@ -263,7 +280,10 @@ function createGenie(commerce) {
       return { reply: `Aapki allergy/profile ke kaaran ${namedTerm} safely recommend nahi kar sakta. Koi alternative cuisine chahiye?`, trace: ['search_restaurants'] };
     }
     matches = spiceMatches;
-    if (!matches.length) return { reply: 'Aapke profile aur filters ke andar safe option nahi mila. Budget ya cuisine badal kar try karein.', trace: ['search_restaurants'] };
+    if (!matches.length) {
+      conversations.set(token, { stage: 'idle', safetyExclusions });
+      return { reply: 'Aapke profile aur filters ke andar safe option nahi mila. Budget ya cuisine badal kar try karein.', trace: ['search_restaurants'] };
+    }
     const firstOptions = matches.slice(0, 4);
     const browseState = {
       ...state,
@@ -274,6 +294,7 @@ function createGenie(commerce) {
       visibleCount: firstOptions.length,
       lastSearchArgs: args,
       requestedQuantity,
+      safetyExclusions,
     };
     conversations.set(token, browseState);
     return {
@@ -302,7 +323,7 @@ function createGenie(commerce) {
       else if (intent.intent === 'QUANTITY') normalized = `make it ${intent.quantity}`;
       else if (intent.intent === 'SEARCH' && intent.query) normalized = intent.query;
       else if (intent.intent === 'TRACKING') normalized = 'time batao';
-      const searched = intent.intent === 'SEARCH' ? await searchViaGemini(intent.query || normalized, profile, token) : null;
+      const searched = intent.intent === 'SEARCH' ? await searchViaGemini(intent.query || normalized, profile, token, state.safetyExclusions || []) : null;
       return { ...replyWithRules(normalized, profile, token, searched?.results), ai_provider: searched?.provider || intent.provider || 'gemini' };
     } catch (error) {
       // If Gemini is temporarily unavailable, preserve ordering while still applying code-level checks.

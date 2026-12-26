@@ -10,12 +10,13 @@ process.on('exit', () => { try { fs.rmSync(testStore, { force: true }); } catch 
 const { createGenie } = require('../src/agent/genie');
 const { createCommerce } = require('../src/commerce/commerce');
 const { handleMcp } = require('../src/mcp/server');
+const { createUser } = require('../src/auth/auth');
 
 function setup() {
   const commerce = createCommerce();
   const genie = createGenie(commerce);
-  const token = `test-${Math.random()}`;
   const profile = { diet: 'nonveg', allergens: [], city: 'Bengaluru', budget: 500, address: null };
+  const { token } = createUser(profile);
   return { commerce, genie, token, profile };
 }
 
@@ -122,6 +123,50 @@ test('peanut free lunch is a food search, not an allergen question', async () =>
   assert.equal(/Kis dish ke baare mein/i.test(result.reply), false);
   assert.ok(result.options?.length);
   assert.ok(result.options.every((item) => !item.dish.allergens.includes('peanut')));
+});
+
+test('P0 allergen wording variants filter the complete result list', async () => {
+  const cases = [
+    ['nut free lunch', ['peanut', 'tree_nut']],
+    ['bina peanut ke khana dikhao', ['peanut']],
+    ['I cant eat peanuts, show food', ['peanut']],
+    ['peanut nahi chahiye, spicy food', ['peanut']],
+    ['lactose free dinner', ['dairy']],
+  ];
+  for (const [query, excluded] of cases) {
+    const { genie, profile, token } = setup();
+    const first = await genie.reply(query, profile, token);
+    if (!first.options?.length) continue;
+    const full = await genie.reply('poori list', profile, token);
+    assert.ok((full.options || []).every((item) => excluded.every((allergen) => !item.dish.allergens.includes(allergen))), `${query} returned an excluded allergen`);
+  }
+});
+
+test('allergen safety preference survives cancelling and starting another search', async () => {
+  const { genie, profile, token } = setup();
+  await genie.reply('peanut free lunch', profile, token);
+  await genie.reply('cancel', profile, token);
+  const next = await genie.reply('show spicy food', profile, token);
+  assert.ok(next.options?.length);
+  const full = await genie.reply('poori list', profile, token);
+  assert.ok((full.options || []).every((item) => !item.dish.allergens.includes('peanut')));
+});
+
+test('explicit allergy statement is saved to the user profile', async () => {
+  const { genie, profile, token } = setup();
+  await genie.reply('I cant eat peanuts, show food', profile, token);
+  const { getUser } = require('../src/auth/auth');
+  assert.deepEqual(getUser(token).allergens, ['peanut']);
+});
+
+test('allergen questions preserve question punctuation and answer for the selected dish', async () => {
+  for (const question of ['does this have dairy?', 'peanut hai kya?', 'is there gluten in it?']) {
+    const { genie, profile, token } = setup();
+    await chooseFirst(genie, profile, token, 'dosa under 500');
+    const answer = await genie.reply(question, profile, token);
+    assert.match(answer.reply, /dataset allergen record/i, `${question}: ${answer.reply}`);
+    assert.equal(answer.options, undefined);
+  }
 });
 
 test('allergen exclusions cover both word orders across every matching result', async () => {
