@@ -2,7 +2,8 @@ require('dotenv').config();
 const http = require('http');
 const fs = require('node:fs');
 const path = require('node:path');
-const { createUser, createAccount, login, updateProfile, getBearerToken, getUser, revokeToken } = require('./auth/auth');
+const crypto = require('node:crypto');
+const { createUser, createAccount, login, loginWithGoogle, issuePasswordReset, resetAccountPassword, updateProfile, getBearerToken, getUser, revokeToken } = require('./auth/auth');
 const { createCommerce } = require('./commerce/commerce');
 const { handleMcp } = require('./mcp/server');
 const { createGenie } = require('./agent/genie');
@@ -12,6 +13,8 @@ const genie = createGenie(commerce);
 const loginAttempts = new Map();
 const loginWindowMs = 15 * 60_000;
 const loginLimit = 5;
+const googleOAuthStates = new Map();
+const googleRedirectUri = () => process.env.GOOGLE_REDIRECT_URI || `http://localhost:${process.env.PORT || 3000}/api/auth/callback/google`;
 const allowedOrigins = new Set((process.env.TWIGGY_ALLOWED_ORIGINS || 'http://localhost:3000,http://127.0.0.1:3000,http://localhost:6274,http://127.0.0.1:6274').split(',').map((value) => value.trim()).filter(Boolean));
 function send(res, status, value) {
   if (res.headersSent) return res.end();
@@ -62,6 +65,54 @@ const server = http.createServer(async (req, res) => {
     if (route === '/api/auth/signup' && req.method === 'POST') {
       try { return send(res, 201, createAccount(input)); }
       catch (error) { return send(res, 400, { error: error.message }); }
+    }
+    if (route === '/api/auth/forgot-password' && req.method === 'POST') {
+      if (!process.env.RESEND_API_KEY || !process.env.RESEND_FROM_EMAIL) return send(res, 503, { error: 'Password reset email is not configured yet' });
+      const resetToken = issuePasswordReset(input.email);
+      if (resetToken) {
+        const baseUrl = (process.env.TWIGGY_PUBLIC_URL || `http://localhost:${process.env.PORT || 3000}`).replace(/\/$/, '');
+        const resetUrl = `${baseUrl}/?reset_token=${encodeURIComponent(resetToken)}`;
+        const emailResponse = await fetch('https://api.resend.com/emails', { method: 'POST', headers: { authorization: `Bearer ${process.env.RESEND_API_KEY}`, 'content-type': 'application/json' }, body: JSON.stringify({ from: process.env.RESEND_FROM_EMAIL, to: [String(input.email).trim()], subject: 'Reset your Twiggy password', html: `<p>Use this link to choose a new Twiggy password. It expires in 15 minutes.</p><p><a href="${resetUrl}">Reset password</a></p><p>If you did not request this, you can ignore this email.</p>` }) });
+        if (!emailResponse.ok) { console.error('Password reset email delivery failed:', emailResponse.status); return send(res, 502, { error: 'Could not send the reset email. Try again later.' }); }
+      }
+      return send(res, 200, { message: 'If an account exists for that email, a reset link has been sent.' });
+    }
+    if (route === '/api/auth/reset-password' && req.method === 'POST') {
+      try { resetAccountPassword(input.token, input.password); return send(res, 200, { password_reset: true }); }
+      catch (error) { return send(res, 400, { error: error.message }); }
+    }
+    if (route === '/api/auth/google' && req.method === 'GET') {
+      if (!process.env.GOOGLE_CLIENT_ID || !process.env.GOOGLE_CLIENT_SECRET) return send(res, 503, { error: 'Google sign-in is not configured' });
+      const state = crypto.randomBytes(24).toString('hex');
+      googleOAuthStates.set(state, Date.now() + 10 * 60_000);
+      const authorize = new URL('https://accounts.google.com/o/oauth2/v2/auth');
+      authorize.search = new URLSearchParams({ client_id: process.env.GOOGLE_CLIENT_ID, redirect_uri: googleRedirectUri(), response_type: 'code', scope: 'openid email profile', state, prompt: 'select_account' }).toString();
+      res.writeHead(302, { location: authorize.toString(), 'set-cookie': `twiggy_google_state=${state}; HttpOnly; SameSite=Lax; Path=/api/auth/callback/google; Max-Age=600` });
+      return res.end();
+    }
+    if (route === '/api/auth/callback/google' && req.method === 'GET') {
+      const state = url.searchParams.get('state') || '';
+      const cookie = String(req.headers.cookie || '').split(';').map((part) => part.trim()).find((part) => part.startsWith('twiggy_google_state='))?.slice('twiggy_google_state='.length);
+      const expires = googleOAuthStates.get(state);
+      googleOAuthStates.delete(state);
+      res.setHeader('set-cookie', 'twiggy_google_state=; HttpOnly; SameSite=Lax; Path=/api/auth/callback/google; Max-Age=0');
+      if (!state || state !== cookie || !expires || expires < Date.now()) return send(res, 400, { error: 'Google sign-in expired. Please try again.' });
+      if (url.searchParams.has('error')) return send(res, 401, { error: 'Google sign-in was cancelled.' });
+      try {
+        const tokenResponse = await fetch('https://oauth2.googleapis.com/token', { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ code: url.searchParams.get('code') || '', client_id: process.env.GOOGLE_CLIENT_ID || '', client_secret: process.env.GOOGLE_CLIENT_SECRET || '', redirect_uri: googleRedirectUri(), grant_type: 'authorization_code' }) });
+        const tokenData = await tokenResponse.json();
+        if (!tokenResponse.ok || !tokenData.access_token) throw new Error('Google token exchange failed');
+        const profileResponse = await fetch('https://openidconnect.googleapis.com/v1/userinfo', { headers: { authorization: `Bearer ${tokenData.access_token}` } });
+        const googleProfile = await profileResponse.json();
+        if (!profileResponse.ok || googleProfile.email_verified !== true) throw new Error('Google email could not be verified');
+        const result = loginWithGoogle({ email: googleProfile.email, name: googleProfile.name });
+        const message = JSON.stringify({ type: 'twiggy-google-auth', ...result }).replace(/</g, '\\u003c');
+        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
+        return res.end(`<!doctype html><meta charset="utf-8"><title>Twiggy sign-in</title><p>Signing in to Twiggy…</p><script>if(window.opener){window.opener.postMessage(${message}, location.origin);window.close()}else{location.replace('/')}</script>`);
+      } catch (error) {
+        console.error('Google OAuth callback failed:', error.message);
+        return send(res, 401, { error: 'Google sign-in failed. Please try again.' });
+      }
     }
     if (route === '/api/auth/login' && req.method === 'POST') {
       const ip = req.socket.remoteAddress || 'unknown';
@@ -147,7 +198,7 @@ const server = http.createServer(async (req, res) => {
       catch (error) { return send(res, 400, { error: error.message }); }
     }
     if (route.startsWith('/api/eval/orders/') && route.endsWith('/advance') && req.method === 'POST') {
-      try { return send(res, 200, commerce.advanceOrder(route.split('/')[4], token)); }
+      try { return send(res, 200, commerce.advanceOrder(route.split('/')[4], user.user_id)); }
       catch (error) { return send(res, 400, { error: error.message }); }
     }
     if (route === '/api/search' && req.method === 'GET') {
@@ -160,6 +211,14 @@ const server = http.createServer(async (req, res) => {
       args.max_price ||= user.budget;
       args.city ||= user.city;
       return send(res, 200, commerce.run('search_restaurants', args, user, token));
+    }
+    if (route.startsWith('/api/restaurants/') && req.method === 'GET') {
+      const restaurantId = decodeURIComponent(route.slice('/api/restaurants/'.length));
+      const catalog = require('./data/catalog');
+      const restaurant = catalog.restaurantsById.get(restaurantId);
+      if (!restaurant) return send(res, 404, { error: 'Restaurant not found' });
+      const menu = commerce.run('get_menu', { restaurant_id: restaurantId }, user, token);
+      return send(res, 200, { restaurant, dishes: menu.dishes });
     }
     if (route.startsWith('/api/dishes/') && req.method === 'GET') {
       const dishId = route.split('/')[3];

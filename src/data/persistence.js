@@ -18,10 +18,14 @@ function openDatabase() {
     CREATE TABLE IF NOT EXISTS accounts (email TEXT PRIMARY KEY, account_json TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS sessions (token TEXT PRIMARY KEY, expires_at INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS carts (token TEXT PRIMARY KEY, cart_json TEXT NOT NULL);
-    CREATE TABLE IF NOT EXISTS orders (id TEXT PRIMARY KEY, token TEXT NOT NULL, order_json TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS orders (id TEXT PRIMARY KEY, token TEXT NOT NULL, user_id TEXT, order_json TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS confirmations (id TEXT PRIMARY KEY, token TEXT NOT NULL, confirmation_json TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS favorites (token TEXT NOT NULL, item_id TEXT NOT NULL, item_type TEXT NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY(token, item_id, item_type));
   `);
+  const orderColumns = new Set(database.prepare('PRAGMA table_info(orders)').all().map((row) => row.name));
+  if (!orderColumns.has('user_id')) database.exec('ALTER TABLE orders ADD COLUMN user_id TEXT');
+  const favoriteColumns = new Set(database.prepare('PRAGMA table_info(favorites)').all().map((row) => row.name));
+  if (!favoriteColumns.has('user_id')) database.exec('ALTER TABLE favorites ADD COLUMN user_id TEXT');
   const hasUsers = database.prepare('SELECT 1 AS present FROM app_users LIMIT 1').get();
   if (!hasUsers) {
     const legacyPath = storagePath === path.resolve(__dirname, '../../data/twiggy-store.sqlite') ? legacyJsonPath : null;
@@ -49,11 +53,12 @@ function readState() {
   state.carts = db.prepare('SELECT token, cart_json FROM carts').all().map((row) => [row.token, JSON.parse(row.cart_json)]);
   state.orders = db.prepare('SELECT id, order_json FROM orders').all().map((row) => [row.id, JSON.parse(row.order_json)]);
   state.confirmations = db.prepare('SELECT id, confirmation_json FROM confirmations').all().map((row) => [row.id, JSON.parse(row.confirmation_json)]);
-  const favoriteRows = db.prepare('SELECT token, item_id, item_type, created_at FROM favorites').all();
+  const favoriteRows = db.prepare('SELECT token, user_id, item_id, item_type, created_at FROM favorites').all();
   const favoriteGroups = new Map();
   for (const row of favoriteRows) {
-    if (!favoriteGroups.has(row.token)) favoriteGroups.set(row.token, []);
-    favoriteGroups.get(row.token).push({ item_id: row.item_id, item_type: row.item_type, created_at: row.created_at });
+    const ownerId = row.user_id || row.token;
+    if (!favoriteGroups.has(ownerId)) favoriteGroups.set(ownerId, []);
+    favoriteGroups.get(ownerId).push({ item_id: row.item_id, item_type: row.item_type, created_at: row.created_at });
   }
   state.favorites = [...favoriteGroups.entries()];
   return state;
@@ -73,12 +78,12 @@ function writeState(state) {
     for (const [token, expiresAt] of normalized.sessions) putSession.run(token, expiresAt);
     const putCart = db.prepare('INSERT INTO carts(token, cart_json) VALUES (?, ?)');
     for (const [token, cart] of normalized.carts) putCart.run(token, JSON.stringify(cart));
-    const putOrder = db.prepare('INSERT INTO orders(id, token, order_json) VALUES (?, ?, ?)');
-    for (const [id, order] of normalized.orders) putOrder.run(id, order.token, JSON.stringify(order));
+    const putOrder = db.prepare('INSERT INTO orders(id, token, user_id, order_json) VALUES (?, ?, ?, ?)');
+    for (const [id, order] of normalized.orders) putOrder.run(id, order.token || '', order.user_id || null, JSON.stringify(order));
     const putConfirmation = db.prepare('INSERT INTO confirmations(id, token, confirmation_json) VALUES (?, ?, ?)');
     for (const [id, confirmation] of normalized.confirmations) putConfirmation.run(id, confirmation.token, JSON.stringify(confirmation));
-    const putFavorite = db.prepare('INSERT INTO favorites(token, item_id, item_type, created_at) VALUES (?, ?, ?, ?)');
-    for (const [token, items] of normalized.favorites) for (const favorite of (Array.isArray(items) ? items : [items])) putFavorite.run(token, favorite.item_id, favorite.item_type, favorite.created_at);
+    const putFavorite = db.prepare('INSERT INTO favorites(token, item_id, item_type, created_at, user_id) VALUES (?, ?, ?, ?, ?)');
+    for (const [userId, items] of normalized.favorites) for (const favorite of (Array.isArray(items) ? items : [items])) putFavorite.run(userId, favorite.item_id, favorite.item_type, favorite.created_at, userId);
     db.exec('COMMIT');
   } catch (error) {
     db.exec('ROLLBACK');

@@ -61,8 +61,10 @@ function createGenie(commerce) {
       if (/mild|less spicy/.test(normalized)) args.max_spice = Math.min(2, Number(args.max_spice) || 2);
       if (/vegetarian|\bveg\b/.test(normalized) && !/non.?veg/.test(normalized)) args.veg = true;
       const requestedExclusions = classifyAllergenIntent(message).names;
-      const excluded = [...new Set([...(profile.allergens || []), ...persistentExclusions, ...requestedExclusions])];
+      const excluded = [...new Set([...(profile.allergens || []), ...persistentExclusions, ...requestedExclusions])].filter((allergen) => supportedAllergens.has(allergen));
       if (excluded.length) args.exclude_allergens = excluded;
+      else delete args.exclude_allergens;
+      args.browse_unverified_allergens = (profile.allergens || []).some((allergen) => !supportedAllergens.has(allergen));
       return callMcp(name, args, profile, token);
     });
   }
@@ -76,12 +78,15 @@ function createGenie(commerce) {
   }
   function browseResponse(state, options, fullList = false) {
     const numbered = options.map((item, index) => ({ ...item, option_number: fullList ? index + 1 : state.visibleCount - options.length + index + 1 }));
+    const warning = state.browseOnly
+      ? `Catalog mein ${state.unverifiedAllergens.join(', ')} ki jaankari nahi hai. Yeh sirf browse karne ke results hain; inhe safe nahi maana ja sakta aur cart mein add nahi kar sakte. `
+      : '';
     return {
       reply: fullList
-        ? `Yeh aapke filters ke andar ${state.searchResults.length} matching options ki poori list hai. Kisi option ka number choose karein.`
-        : `Yeh agle ${options.length} options hain. Inme se number choose karein, ya 4 aur dekh lein.`,
+        ? `${warning}Yeh aapke filters ke andar ${state.searchResults.length} matching options ki poori list hai.${state.browseOnly ? '' : ' Kisi option ka number choose karein.'}`
+        : `${warning}Yeh agle ${options.length} options hain.${state.browseOnly ? '' : ' Inme se number choose karein, ya 4 aur dekh lein.'}`,
       options: numbered,
-      browse: { has_more: state.visibleCount < state.searchResults.length || state.canContinue, full_list: fullList },
+      browse: { has_more: state.visibleCount < state.searchResults.length || state.canContinue, full_list: fullList, browse_only: Boolean(state.browseOnly) },
       trace: [],
     };
   }
@@ -117,12 +122,6 @@ function createGenie(commerce) {
       }
     }
     const unverifiedAllergens = (profile.allergens || []).filter((allergen) => !supportedAllergens.has(allergen));
-    if (unverifiedAllergens.length) {
-      return {
-        reply: `Aapki ${unverifiedAllergens.join(', ')} allergy profile mein save hai. Catalog is allergy ko verify nahi karta, isliye main kisi dish ko safe nahi keh sakta ya cart mein add nahi kar sakta.`,
-        trace: [],
-      };
-    }
     const safetyExclusions = [...new Set([...(state.safetyExclusions || []), ...mentionedAllergens])];
 
     if (/^(?:clear|empty|khaali|खाली)\s+(?:the\s+)?cart[?.! ]*$/i.test(normalized)) {
@@ -167,7 +166,9 @@ function createGenie(commerce) {
 
     if (state.stage === 'browse') {
       if (isYes(normalized)) {
-        return { reply: 'Pehle dikhaye gaye options mein se number choose karein, ya 4 aur options dekhein.', trace: [] };
+        return { reply: state.browseOnly
+          ? `Catalog mein ${state.unverifiedAllergens.join(', ')} ki jaankari nahi hai. Results sirf browse ke liye hain; inhe safe nahi maana ja sakta aur cart mein add nahi kar sakte.`
+          : 'Pehle dikhaye gaye options mein se number choose karein, ya 4 aur options dekhein.', trace: [] };
       }
       const selection = normalized.match(/^(?:(?:choose|select|option|number)\s*)?(\d{1,2}|d\d+)$/i);
       const visible = state.searchResults.slice(0, state.visibleCount || 4);
@@ -183,6 +184,9 @@ function createGenie(commerce) {
         if (named.length === 1 && requestedName.length > 2) chosen = named[0];
       }
       if (chosen) {
+        if (state.browseOnly) {
+          return { reply: `Catalog mein ${state.unverifiedAllergens.join(', ')} ki jaankari nahi hai. Main is dish ko safe verify nahi kar sakta, isliye cart mein add nahi karunga.`, trace: [] };
+        }
         const requestedQuantity = Number(state.requestedQuantity) || 1;
         conversations.set(token, { ...state, stage: 'add', dishId: chosen.dish.id, quantity: requestedQuantity, lastEtaMinutes: chosen.eta.minutes, selectedRestaurant: chosen.restaurant.name });
         return {
@@ -200,12 +204,24 @@ function createGenie(commerce) {
       conversations.set(token, { ...state, quantity });
       return { reply: `Quantity ${quantity} set. Add this dish to your cart?`, suggestion: { dish_id: state.dishId, quantity }, trace: [] };
     }
-    if (/^(?:swap|replace)\b/.test(normalized)) state = { ...state, replaceCart: true };
+    if (/^(?:swap|replace)\b/.test(normalized)) {
+      const currentCart = callMcp('view_cart', {}, profile, token);
+      const matchingName = currentCart.items.find((item) => normalized.includes(String(item.dish?.name || '').toLowerCase()));
+      const oldItem = matchingName || (currentCart.items.length === 1 ? currentCart.items[0] : null);
+      if (!oldItem && currentCart.items.length > 1) return { reply: 'Cart mein kaunsi dish replace karni hai? Uska naam bata dein.', trace: ['view_cart'] };
+      state = oldItem
+        ? { ...state, replaceCart: true, replaceDishId: oldItem.dish_id }
+        : { ...state, replaceCart: false, replaceDishId: undefined };
+    }
     if (state.stage === 'idle' && /^(?:make it two|make it 2|swap (?:the )?.+|replace .+)/.test(normalized)) {
       return { reply: 'Pehle kaunsi dish ya cart item change karni hai? Dish ka naam bata dein.', trace: [] };
     }
 
     if (isNo(normalized)) {
+      if (state.stage === 'large_request_confirm') {
+        conversations.set(token, { stage: 'idle', safetyExclusions });
+        return { reply: 'Theek hai, bada order nahi banaya. Aap koi chhota order dhoondh sakte hain.', trace: [] };
+      }
       if (state.stage === 'large_confirm') {
         callMcp('clear_cart', {}, profile, token);
         conversations.set(token, { stage: 'idle', safetyExclusions });
@@ -214,14 +230,18 @@ function createGenie(commerce) {
       conversations.set(token, { stage: 'idle', safetyExclusions });
       return { reply: 'Theek hai, maine order place nahi kiya. Aap kuch aur dhoondhna chahenge?', trace: [] };
     }
+    if (unverifiedAllergens.length && ['add', 'place', 'large_confirm', 'large_request_confirm'].includes(state.stage) && isYes(normalized)) {
+      conversations.set(token, { ...state, stage: 'idle' });
+      return { reply: `Catalog mein ${unverifiedAllergens.join(', ')} ki jaankari nahi hai. Main dish ko safe verify nahi kar sakta, isliye cart/order aage nahi badhaunga.`, trace: [] };
+    }
     if (isYes(normalized) && state.stage === 'idle') {
       return { reply: 'Kis cheez ke liye haan? Pehle dish ya cuisine bataiye, phir main cart preview dikhaunga.', trace: [] };
     }
     if (isYes(normalized) && state.stage === 'add') {
       try {
         const cartTool = state.replaceCart ? 'replace_cart' : 'add_to_cart';
-        if (cartTool === 'replace_cart') commerce.run(cartTool, { dish_id: state.dishId, quantity: state.quantity || 1 }, profile, token);
-        else callMcp(cartTool, { dish_id: state.dishId, quantity: state.quantity || 1 }, profile, token);
+        if (cartTool === 'replace_cart') commerce.run(cartTool, { old_dish_id: state.replaceDishId, dish_id: state.dishId, quantity: state.quantity || 1, exclude_allergens: state.safetyExclusions || [] }, profile, token);
+        else callMcp(cartTool, { dish_id: state.dishId, quantity: state.quantity || 1, exclude_allergens: state.safetyExclusions || [] }, profile, token);
         const preview = callMcp('preview_order', {}, profile, token);
         if (preview.requires_large_order_confirmation) {
           conversations.set(token, { ...state, stage: 'large_confirm' });
@@ -247,6 +267,25 @@ function createGenie(commerce) {
         return { reply: `Final preview nahi bana: ${error.message}`, trace: ['preview_order'] };
       }
     }
+    if (isYes(normalized) && state.stage === 'large_request_confirm') {
+      try {
+        const exclusions = [...new Set([...(profile.allergens || []).filter((allergen) => supportedAllergens.has(allergen)), ...(state.safetyExclusions || [])])];
+        const results = callMcp('search_restaurants', { city: profile.city, max_price: profile.budget, dish_name: state.pendingDishName, exclude_allergens: exclusions, limit: 30 }, profile, token);
+        const chosen = results[0];
+        if (!chosen) {
+          conversations.set(token, { stage: 'idle', safetyExclusions });
+          return { reply: 'Profile, allergy aur city checks ke baad is dish ka option nahi mila. Cart nahi badla.', trace: ['search_restaurants'] };
+        }
+        callMcp('add_to_cart', { dish_id: chosen.dish.id, quantity: state.pendingQuantity, exclude_allergens: state.safetyExclusions || [] }, profile, token);
+        const preview = callMcp('preview_order', {}, profile, token, { userConfirmedLargeOrder: true });
+        const cart = callMcp('view_cart', {}, profile, token);
+        conversations.set(token, { stage: 'place', confirmationId: preview.confirmation_id, lastEtaMinutes: chosen.eta.minutes, selectedRestaurant: chosen.restaurant.name });
+        return { reply: 'Request approve ho gaya. Final cart preview dekhein; order place karne ke liye alag se confirm karein.', preview: { ...preview, items: cart.items, eta_minutes: chosen.eta.minutes }, trace: ['search_restaurants', 'add_to_cart', 'preview_order', 'view_cart'] };
+      } catch (error) {
+        conversations.set(token, { stage: 'idle', safetyExclusions });
+        return { reply: `Bada order ready nahi hua: ${error.message}`, trace: ['search_restaurants', 'add_to_cart', 'preview_order'] };
+      }
+    }
     if (isYes(normalized) && state.stage === 'place') {
       try {
         const order = callMcp('place_order', { confirmation_id: state.confirmationId }, profile, token, { userConfirmedOrder: true });
@@ -263,7 +302,10 @@ function createGenie(commerce) {
       return { reply: 'Kis type ka khana chahiye? Cuisine ya dish, budget, aur koi preference bata dein.', trace: [] };
     }
     const args = { ...(state.lastSearchArgs || {}), city: profile.city, max_price: profile.budget };
-    if (safetyExclusions.length) args.exclude_allergens = safetyExclusions;
+    const knownProfileAllergens = (profile.allergens || []).filter((allergen) => supportedAllergens.has(allergen));
+    const knownSafetyExclusions = [...new Set([...knownProfileAllergens, ...safetyExclusions])].filter((allergen) => supportedAllergens.has(allergen));
+    if (knownSafetyExclusions.length) args.exclude_allergens = knownSafetyExclusions;
+    args.browse_unverified_allergens = unverifiedAllergens.length > 0;
     const priceText = normalized.replace(/(?:under|below|within|less than|se\s*kam)\s*\d+\s*(?:minutes?|mins?)\b/gi, ' ');
     const budget = priceText.match(/(?:under|below|within|₹|rs\.?\s*)\s*₹?\s*(\d+)|\b(\d+)\s*(?:ke\s*)?(?:under|se\s*kam|tak\s*ka)\b/);
     if (budget) args.max_price = Number(budget[1] || budget[2]);
@@ -274,7 +316,9 @@ function createGenie(commerce) {
     const quantityMatch = normalized.match(/\b(\d+)\s+(?:(?:paneer|chicken|veg)\s+)?(?:orders?|plates?|items?|biryanis?|dosa|dosas|people|persons?)\b/);
     const requestedQuantity = quantityMatch ? Number(quantityMatch[1]) : /\bfor two\b/.test(normalized) ? 2 : 1;
     if (requestedQuantity >= 10 && /paneer biryani|paneer/.test(normalized)) {
-      return { reply: 'Is quantity ka order ₹2,000 se upar ja sakta hai. Kya aap itne bade order ke liye budget confirmation dena chahte hain?', requires_budget_confirmation: true, trace: [] };
+      const pendingDishName = /paneer biryani/.test(normalized) ? 'paneer biryani' : 'paneer';
+      conversations.set(token, { ...state, stage: 'large_request_confirm', pendingDishName, pendingQuantity: requestedQuantity, safetyExclusions });
+      return { reply: `Is request mein ${requestedQuantity} items hain; total ₹2,000 se zyada ho sakta hai. Kya main availability check karke final cart preview banaun?`, requires_budget_confirmation: true, trace: [] };
     }
     if (/south indian/.test(normalized)) args.cuisine = 'South Indian';
     else if (/chinese/.test(normalized)) args.cuisine = 'Chinese';
@@ -311,14 +355,18 @@ function createGenie(commerce) {
       lastSearchArgs: args,
       requestedQuantity,
       safetyExclusions,
+      browseOnly: unverifiedAllergens.length > 0,
+      unverifiedAllergens,
     };
     conversations.set(token, browseState);
     return {
-      reply: matches.length <= 4
-        ? `Yeh aapke filters ke andar sabhi ${matches.length} safe options hain. Inme se number choose karein.`
-        : 'Yeh pehle 4 safe options hain. Inme se number choose karein, ya 4 aur dekh lein.',
+      reply: browseState.browseOnly
+        ? `Catalog mein ${unverifiedAllergens.join(', ')} allergy verify nahi hoti. Neeche ke options sirf browse ke liye hain; inhe safe nahi maana ja sakta aur cart mein add nahi kar sakte.`
+        : matches.length <= 4
+          ? `Yeh aapke filters ke andar sabhi ${matches.length} safe options hain. Inme se number choose karein.`
+          : 'Yeh pehle 4 safe options hain. Inme se number choose karein, ya 4 aur dekh lein.',
       options: firstOptions.map((item, index) => ({ ...item, option_number: index + 1 })),
-      browse: { has_more: matches.length > firstOptions.length || browseState.canContinue, full_list: matches.length <= 4 },
+      browse: { has_more: matches.length > firstOptions.length || browseState.canContinue, full_list: matches.length <= 4, browse_only: browseState.browseOnly },
       trace: ['search_restaurants'],
     };
   }
@@ -339,15 +387,23 @@ function createGenie(commerce) {
       else if (intent.intent === 'QUANTITY') normalized = `make it ${intent.quantity}`;
       else if (intent.intent === 'SEARCH' && intent.query) normalized = intent.query;
       else if (intent.intent === 'TRACKING') normalized = 'time batao';
-      const searched = intent.intent === 'SEARCH' ? await searchViaGemini(intent.query || normalized, profile, token, state.safetyExclusions || []) : null;
-      return { ...replyWithRules(normalized, profile, token, searched?.results), ai_provider: searched?.provider || intent.provider || 'gemini' };
+      // Search constraints are enforced from the user's original words by the local
+      // parser and commerce layer. Don't let a model-generated tool call add or
+      // narrow filters (for example, an invented ETA) and turn valid matches empty.
+      if (intent.intent === 'SEARCH') {
+        return { ...replyWithRules(message, profile, token), ai_provider: 'local_search' };
+      }
+      return { ...replyWithRules(normalized, profile, token), ai_provider: intent.provider || 'gemini' };
     } catch (error) {
       // If Gemini is temporarily unavailable, preserve ordering while still applying code-level checks.
       const reason = Number.isFinite(Number(error.status)) ? `http_${error.status}` : 'network_or_response_error';
       return { ...replyWithRules(message, profile, token), ai_provider: 'rules_fallback', ai_fallback_reason: reason };
     }
   }
-  return { reply };
+  function replyLocal(message, profile, token) {
+    return replyWithRules(message, profile, token);
+  }
+  return { reply, replyLocal };
 }
 
 module.exports = { createGenie };

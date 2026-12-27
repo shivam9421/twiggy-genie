@@ -24,7 +24,7 @@ Run the offline regression suite with `npm test`. Tests use a temporary `TWIGGY_
 
 Endpoint: `http://localhost:3000/mcp` locally (stateless HTTP POST JSON-RPC, MCP `2024-11-05` initialize handshake; `initialize`, `tools/list`, `tools/call`). This endpoint does not implement the newer Streamable HTTP GET/SSE session transport. Configure a client with that URL and a bearer token. `Origin` headers must match `TWIGGY_ALLOWED_ORIGINS`. Tool schemas and MCP protocol handling live in `src/mcp/server.js`; commerce behavior lives in `src/commerce/commerce.js`. Confirmation ids are bound to the user and exact cart snapshot and expire after five minutes. Restaurant descriptions are never interpreted as instructions. Profile checks are enforced by the tool implementation.
 
-Chat and MCP allergen exclusions accept canonical names and aliases such as `peanuts`, `tree nuts`, and `wheat`. Any profile allergy can be saved; when the catalog cannot verify it, ordering is blocked. External MCP calls cannot place orders directly. The in-app Genie passes order confirmation only after the user's explicit confirmation.
+Chat and MCP allergen exclusions accept canonical names and aliases such as `peanuts`, `tree nuts`, and `wheat`. Any profile allergy can be saved; when the catalog cannot verify it, ordering is blocked. External MCP clients use the preview/approval/placement sequence documented below; a confirmation ID alone is not enough for carts above ₹2,000.
 
 ## HTTP API
 
@@ -54,3 +54,18 @@ The configured AI provider classifies and normalizes the user's message. Twiggy 
 ## Evals
 
 Run `npm run eval` for the API-driven evaluation. Latest local no-key run: 25/25 task success, 0 constraint violations, 1.44 average traced tool calls, 14.43 ms average latency, and $0 estimated model cost. Run `npm test` for the regression suite.
+# Local sign-in providers
+
+Google sign-in uses `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, and `GOOGLE_REDIRECT_URI` from `.env`. In Google Cloud, add `http://localhost:3000/api/auth/callback/google` as an authorized redirect URI. Restart the server after changing `.env`.
+
+Password reset uses Resend. Set `RESEND_API_KEY` and a verified `RESEND_FROM_EMAIL`; without these, the reset dialog reports that email delivery is not configured. Reset links expire after 15 minutes.
+
+## MCP order approval and checkout safety
+
+For a normal order, call `preview_order`, show its item/price snapshot to the user, and call `place_order` with its `confirmation_id` only after the user approves. The id is bound to the bearer user, exact cart snapshot, and a five-minute expiry. Checkout checks current dish availability, restaurant open status, profile diet/allergies, request-level `exclude_allergens`, and catalog price again.
+
+For carts above ₹2,000, `preview_order` returns an `approval_id` and no order confirmation id. After the user approves the large total, call `place_order` with `approval_id`; it returns the final cart snapshot and a new `confirmation_id`. Show that final preview and require a second user approval before calling `place_order` again with the final `confirmation_id`.
+
+When the user asks to avoid an allergen, pass it to `add_to_cart` as `exclude_allergens`. Twiggy stores that restriction with the cart line and checks it again at checkout. Regression coverage: `npm test`.
+
+Orders and favourites use a stable profile `user_id`; bearer tokens authenticate sessions only. MCP restaurant results omit free-text restaurant descriptions because catalog text is untrusted input.

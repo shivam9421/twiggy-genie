@@ -14,6 +14,7 @@ const allergenAliases = new Map([
   ['shellfish', 'shellfish'], ['soy', 'soy'], ['soya', 'soy'], ['egg', 'egg'], ['eggs', 'egg'],
 ]);
 const supportedAllergens = new Set(['peanut', 'tree_nut', 'gluten', 'dairy', 'shellfish', 'soy', 'egg']);
+const noAllergyLabels = new Set(['none', 'nothing', 'no allergy', 'no allergies', 'no food allergy', 'no food allergies', 'n/a', 'na']);
 
 function normalizeAllergens(value) {
   if (value == null || value === '') return [];
@@ -33,18 +34,46 @@ function normalizeProfileAllergens(value) {
   if (!items) throw new Error('allergens must be a list or comma-separated string');
   return [...new Set(items.map((item) => {
     const label = String(item).trim().toLowerCase().replace(/[_-]+/g, ' ').replace(/\s+/g, ' ');
+    if (noAllergyLabels.has(label)) return null;
     if (!label || label.length > 80) throw new Error('Each allergen must be 1 to 80 characters');
     return allergenAliases.get(label) || label;
-  }))];
+  }).filter(Boolean))];
 }
 
 function persist() {
   saveState({ ...loadState(), users: [...users.entries()], accounts: [...accountsByEmail.entries()], sessions: [...sessions.entries()] });
 }
 
-function normalizeProfile(input = {}) {
+function normalizeSavedProfiles() {
+  let changed = false;
+  const accountIds = new Map();
+  for (const [email, account] of accountsByEmail.entries()) {
+    if (!account.profile) continue;
+    const allergens = normalizeProfileAllergens(account.profile.allergens);
+    const userId = account.profile.user_id || crypto.randomUUID();
+    accountIds.set(email, userId);
+    if (userId !== account.profile.user_id || JSON.stringify(allergens) !== JSON.stringify(account.profile.allergens || [])) {
+      account.profile = { ...account.profile, user_id: userId, allergens };
+      accountsByEmail.set(email, account);
+      changed = true;
+    }
+  }
+  for (const [token, profile] of users.entries()) {
+    const allergens = normalizeProfileAllergens(profile.allergens);
+    const userId = (profile.email && accountIds.get(String(profile.email).toLowerCase())) || profile.user_id || crypto.randomUUID();
+    if (userId !== profile.user_id || JSON.stringify(allergens) !== JSON.stringify(profile.allergens || [])) {
+      users.set(token, { ...profile, user_id: userId, allergens });
+      changed = true;
+    }
+  }
+  if (changed) persist();
+}
+
+normalizeSavedProfiles();
+
+function normalizeProfile(input = {}, stableUserId = null) {
   // Credentials belong to the account record, never to the user profile or API response.
-  const { password, ...profileInput } = input;
+  const { password, user_id: ignoredUserId, ...profileInput } = input;
   const diet = String(input.diet || 'veg').toLowerCase();
   if (!validDiets.has(diet)) throw new Error('diet must be veg, nonveg, jain, or eggetarian');
   if (input.city != null && typeof input.city !== 'string') throw new Error('city must be a city name');
@@ -53,6 +82,7 @@ function normalizeProfile(input = {}) {
   if (!city) throw new Error(`city must be one of: ${validCities.join(', ')}`);
   return {
     ...profileInput,
+    user_id: stableUserId || crypto.randomUUID(),
     diet,
     allergens: normalizeProfileAllergens(input.allergens),
     city,
@@ -102,10 +132,49 @@ function login(input = {}) {
   return { token: issueToken(account.profile), profile: account.profile };
 }
 
+function loginWithGoogle(input = {}) {
+  const email = String(input.email || '').trim().toLowerCase();
+  if (!/^\S+@\S+\.\S+$/.test(email)) throw new Error('Google did not return a valid email');
+  let account = accountsByEmail.get(email);
+  if (!account) {
+    const profile = normalizeProfile({ email, name: String(input.name || '').slice(0, 120) });
+    const salt = crypto.randomBytes(16).toString('hex');
+    const passwordHash = crypto.scryptSync(crypto.randomBytes(32), salt, 64).toString('hex');
+    account = { salt, passwordHash, profile, auth_provider: 'google' };
+    accountsByEmail.set(email, account);
+    persist();
+  }
+  return { token: issueToken(account.profile), profile: account.profile };
+}
+
+function issuePasswordReset(emailInput) {
+  const email = String(emailInput || '').trim().toLowerCase();
+  const account = accountsByEmail.get(email);
+  if (!account) return null;
+  const resetToken = crypto.randomBytes(32).toString('hex');
+  account.resetTokenHash = crypto.createHash('sha256').update(resetToken).digest('hex');
+  account.resetExpires = Date.now() + 15 * 60_000;
+  persist();
+  return resetToken;
+}
+
+function resetAccountPassword(resetToken, passwordInput) {
+  const password = String(passwordInput || '');
+  if (password.length < 8) throw new Error('Password must be at least 8 characters');
+  const digest = crypto.createHash('sha256').update(String(resetToken || '')).digest('hex');
+  const account = [...accountsByEmail.values()].find((entry) => entry.resetTokenHash && entry.resetTokenHash === digest && entry.resetExpires >= Date.now());
+  if (!account) throw new Error('Reset link is invalid or expired. Request a fresh link and try again.');
+  account.salt = crypto.randomBytes(16).toString('hex');
+  account.passwordHash = crypto.scryptSync(password, account.salt, 64).toString('hex');
+  delete account.resetTokenHash;
+  delete account.resetExpires;
+  persist();
+}
+
 function updateProfile(token, updates = {}) {
   const current = users.get(token);
   if (!current) throw new Error('User not found');
-  const updated = normalizeProfile({ ...current, ...updates });
+  const updated = normalizeProfile({ ...current, ...updates }, current.user_id);
   users.set(token, updated);
   for (const account of accountsByEmail.values()) {
     if (account.profile === current) account.profile = updated;
@@ -137,4 +206,4 @@ function revokeToken(token) {
   return removed;
 }
 
-module.exports = { createUser, createAccount, login, updateProfile, getBearerToken, getUser, revokeToken, normalizeAllergens, normalizeProfileAllergens, supportedAllergens };
+module.exports = { createUser, createAccount, login, loginWithGoogle, issuePasswordReset, resetAccountPassword, updateProfile, getBearerToken, getUser, revokeToken, normalizeAllergens, normalizeProfileAllergens, supportedAllergens };

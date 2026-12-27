@@ -24,4 +24,4 @@ docs/
 
 HTTP routes are wired in `src/server.js`; catalog loading lives in `src/data/catalog.js`, profile/token handling lives in `src/auth/auth.js`, commerce operations live in `src/commerce/commerce.js`, MCP protocol/tool handling lives in `src/mcp/server.js`, and Genie conversation logic lives in `src/agent/genie.js`. The browser chat is served from `public/index.html`.
 
-SQLite tables persist users, accounts, sessions, carts, orders, and confirmations. The browser UI retains chat display history in local storage; authentication is still bearer-token based.
+SQLite persists users, accounts, sessions, carts, orders, confirmations, and favourites. Orders and favourites use stable profile `user_id` values; bearer tokens authenticate individual sessions. MCP restaurant responses omit free-text descriptions because catalog text is untrusted input.
