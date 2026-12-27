@@ -2,6 +2,23 @@
 
 Small Node.js commerce API and MCP server backed by the supplied dataset. Run with `npm start`; local development uses `http://localhost:3000`. For deployment, put the service behind a TLS-enabled reverse proxy/platform ingress and configure MCP clients with the resulting `https://` URL. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the folder map and transport details.
 
+## Evaluation status
+
+| Module | Area | Result | Evidence / limitation |
+| --- | --- | --- | --- |
+| M1 | Authentication & user profile | PASS | |
+| M2 | Commerce API & order lifecycle | PASS | |
+| M3 | MCP server & tools | PASS | |
+| M4 | Genie agent & multi-turn flow | PASS | |
+| M5 | Safety & guardrails | PASS | |
+| M6 | Evaluation & cost tracking | PARTIAL | 24/25 intents succeeded, with 0 constraint violations; 45/45 regression tests passed. Hosted LLM cost was not measured because no hosted provider responses were received. |
+
+## Deployment
+
+The app uses a long-running Node.js server and SQLite, so Render is the intended deployment target. The included `render.yaml` Blueprint uses Render's free service tier and ephemeral storage: account and commerce data can reset after a restart or redeploy, and the service may sleep when idle. Set provider and OAuth secrets in the Render dashboard only when those features are needed. After deployment, add the service URL to the resume project entry under **Projects → Twiggy Genie**, in the project title or first bullet (for example: `Live demo: https://<your-service>.onrender.com`).
+
+**Live demo:** [https://twiggy-genie-d2xd.onrender.com/](https://twiggy-genie-d2xd.onrender.com/)
+
 ## User accounts and profiles
 
 Create an account with `POST /api/auth/signup` and `{ "email": "you@example.com", "password": "at-least-8-characters", "diet": "veg", "allergens": ["peanut"], "city": "Bengaluru", "budget": 500, "address": "..." }`. Log in with `POST /api/auth/login` and `{ "email": "you@example.com", "password": "..." }`. Both return a bearer token and profile. Use that token with `GET /api/profile`; update profile fields with `PUT /api/profile`.
@@ -53,7 +70,7 @@ The configured AI provider classifies and normalizes the user's message. Twiggy 
 
 ## Evals
 
-Run `npm run eval` for the API-driven evaluation. Latest local no-key run: 25/25 task success, 0 constraint violations, 1.44 average traced tool calls, 14.43 ms average latency, and $0 estimated model cost. Run `npm test` for the regression suite.
+Run `npm run eval` for the API-driven evaluation. The latest run completed 24/25 intents with 0 constraint violations; intent 15 requests chicken biryani in Delhi, which is absent from the catalog. The regression suite passed 45/45 tests. The report includes hosted provider token usage when the provider returns it. To estimate cost, set `GEMINI_INPUT_USD_PER_MILLION_TOKENS`, `GEMINI_OUTPUT_USD_PER_MILLION_TOKENS`, `GROQ_INPUT_USD_PER_MILLION_TOKENS`, and `GROQ_OUTPUT_USD_PER_MILLION_TOKENS` to the rates for your account and models. Cost is `null` if usage or rates are missing; this run received no hosted provider responses, so hosted usage and cost were not measured. See [TEST_RESULTS.md](TEST_RESULTS.md) for details.
 # Local sign-in providers
 
 Google sign-in uses `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, and `GOOGLE_REDIRECT_URI` from `.env`. In Google Cloud, add `http://localhost:3000/api/auth/callback/google` as an authorized redirect URI. Restart the server after changing `.env`.

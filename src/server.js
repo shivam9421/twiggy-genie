@@ -54,6 +54,7 @@ const server = http.createServer(async (req, res) => {
     const route = url.pathname;
     const input = await body(req);
 
+    if (route === '/healthz' && req.method === 'GET') return send(res, 200, { status: 'ok' });
     if (route === '/' && req.method === 'GET') {
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
       return res.end(fs.readFileSync(path.join(__dirname, '../public/index.html')));

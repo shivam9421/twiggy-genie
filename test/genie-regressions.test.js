@@ -17,8 +17,8 @@ function setup() {
   const commerce = createCommerce();
   const genie = createGenie(commerce);
   const profile = { diet: 'nonveg', allergens: [], city: 'Bengaluru', budget: 500, address: null };
-  const { token } = createUser(profile);
-  return { commerce, genie, token, profile };
+  const { token, profile: savedProfile } = createUser(profile);
+  return { commerce, genie, token, profile: savedProfile };
 }
 
 async function chooseFirst(genie, profile, token, query) {
@@ -63,6 +63,13 @@ test('no thanks cancels the pending add without starting a search', async () => 
   const result = await genie.reply('no thanks', profile, token);
   assert.match(result.reply, /order place nahi kiya/i);
   assert.equal(result.options, undefined);
+});
+
+test('Genie asks for details when the request is too vague', () => {
+  const { genie, profile, token } = setup();
+  const response = genie.replyLocal('food', profile, token);
+  assert.match(response.reply, /kis type|bata dein/i);
+  assert.equal(response.options, undefined);
 });
 
 test('nahi chahiye clears a declined large order from cart', async () => {
@@ -307,6 +314,16 @@ test('replacing one cart dish keeps every other cart line and its quantity', () 
   assert.deepEqual(cart.map(item => [item.dish_id, item.quantity]), [['D0006', 2], ['D0005', 3]]);
 });
 
+test('MCP replace_cart uses the same safe operation and preserves other items', () => {
+  const { commerce, profile, token } = setup();
+  const call = (name, args) => handleMcp({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }, commerce, profile, token).body.result;
+  call('add_to_cart', { dish_id: 'D0001', quantity: 2 });
+  call('add_to_cart', { dish_id: 'D0005', quantity: 3 });
+  const replaced = call('replace_cart', { old_dish_id: 'D0001', dish_id: 'D0006' });
+  assert.equal(replaced.isError, undefined);
+  assert.deepEqual(replaced.structuredContent.map(item => [item.dish_id, item.quantity]), [['D0006', 2], ['D0005', 3]]);
+});
+
 test('orders and favourites remain linked after bearer token changes', () => {
   const { createAccount, login, revokeToken, updateProfile } = require('../src/auth/auth');
   const account = createAccount({ email: `stable-${Date.now()}@example.com`, password: 'password123', diet: 'nonveg', city: 'Bengaluru', budget: 500 });
@@ -315,6 +332,7 @@ test('orders and favourites remain linked after bearer token changes', () => {
   commerce.run('add_to_cart', { dish_id: 'D0001' }, account.profile, account.token);
   const preview = commerce.run('preview_order', {}, account.profile, account.token);
   const order = commerce.run('place_order', { confirmation_id: preview.confirmation_id }, account.profile, account.token);
+  commerce.run('add_to_cart', { dish_id: 'D0005', quantity: 2 }, account.profile, account.token);
   revokeToken(account.token);
   const secondLogin = login({ email: account.profile.email, password: 'password123' });
   assert.notEqual(secondLogin.token, account.token);
@@ -322,6 +340,11 @@ test('orders and favourites remain linked after bearer token changes', () => {
   assert.equal(updateProfile(secondLogin.token, { budget: 600 }).user_id, account.profile.user_id);
   assert.equal(commerce.run('favorites', {}, secondLogin.profile, secondLogin.token).length, 1);
   assert.equal(commerce.run('track_order', { order_id: order.id }, secondLogin.profile, secondLogin.token).id, order.id);
+  const restartedCommerce = createCommerce();
+  const cart = restartedCommerce.run('view_cart', {}, secondLogin.profile, secondLogin.token);
+  assert.equal(cart.items.length, 1);
+  assert.equal(cart.items[0].dish_id, 'D0005');
+  assert.equal(cart.items[0].quantity, 2);
 });
 
 test('MCP restaurant output omits untrusted descriptions', () => {
@@ -399,6 +422,43 @@ test('request allergen restriction is enforced when adding and again at checkout
   } finally { safeDish.allergens = originalAllergens; }
 });
 
+test('request allergen exclusions survive cart replacement and quantity updates', () => {
+  const { commerce, profile, token } = setup();
+  const { dishes } = require('../src/data/catalog');
+  const safeDishes = dishes.filter(dish => dish.restaurant_id === 'R001' && !dish.allergens.includes('peanut'));
+  const peanutDish = dishes.find(dish => dish.restaurant_id === 'R001' && dish.allergens.includes('peanut'));
+  assert.ok(safeDishes.length >= 2 && peanutDish);
+  commerce.run('add_to_cart', { dish_id: safeDishes[0].id, exclude_allergens: ['peanuts'] }, profile, token);
+  assert.throws(() => commerce.run('replace_cart', { old_dish_id: safeDishes[0].id, dish_id: peanutDish.id }, profile, token), /allergy restrictions/i);
+  commerce.run('replace_cart', { old_dish_id: safeDishes[0].id, dish_id: safeDishes[1].id }, profile, token);
+  commerce.run('update_cart_item', { dish_id: safeDishes[1].id, quantity: 2 }, profile, token);
+  const originalAllergens = safeDishes[1].allergens;
+  try {
+    safeDishes[1].allergens = ['peanut'];
+    const preview = commerce.run('preview_order', {}, profile, token);
+    assert.throws(() => commerce.run('place_order', { confirmation_id: preview.confirmation_id }, profile, token), /allergen checks/i);
+  } finally { safeDishes[1].allergens = originalAllergens; }
+});
+
+test('reorder preserves request allergen exclusions and blocks newly unsafe dishes', () => {
+  const { commerce, profile, token } = setup();
+  const { dishes } = require('../src/data/catalog');
+  const safeDish = dishes.find(dish => dish.restaurant_id === 'R001' && !dish.allergens.includes('peanut'));
+  assert.ok(safeDish);
+  commerce.run('add_to_cart', { dish_id: safeDish.id, exclude_allergens: ['peanut'] }, profile, token);
+  const preview = commerce.run('preview_order', {}, profile, token);
+  const order = commerce.run('place_order', { confirmation_id: preview.confirmation_id }, profile, token);
+  commerce.run('reorder', { order_id: order.id }, profile, token);
+  const cartItem = commerce.run('view_cart', {}, profile, token).items[0];
+  assert.deepEqual(cartItem.exclude_allergens, ['peanut']);
+  const originalAllergens = safeDish.allergens;
+  try {
+    safeDish.allergens = ['peanut'];
+    const reorderedPreview = commerce.run('preview_order', {}, profile, token);
+    assert.throws(() => commerce.run('place_order', { confirmation_id: reorderedPreview.confirmation_id }, profile, token), /allergen checks/i);
+  } finally { safeDish.allergens = originalAllergens; }
+});
+
 test('MCP rejects malformed tool args, unknown keys, and confirmation id from another user', () => {
   const { commerce, profile, token } = setup();
   const call = (name, args, owner = token) => handleMcp({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }, commerce, profile, owner).body.result;
@@ -462,6 +522,20 @@ test('all commerce MCP tools have callable smoke coverage', () => {
   assert.equal(call('clear_cart').structuredContent.total, 0);
 });
 
+test('order lifecycle advances through all simulated states', () => {
+  const { commerce, profile, token } = setup();
+  commerce.run('add_to_cart', { dish_id: 'D0001' }, profile, token);
+  const preview = commerce.run('preview_order', {}, profile, token);
+  const placed = commerce.run('place_order', { confirmation_id: preview.confirmation_id }, profile, token);
+  assert.equal(placed.status, 'PLACED');
+  const { getUser } = require('../src/auth/auth');
+  const userId = getUser(token).user_id;
+  assert.equal(commerce.advanceOrder(placed.id, userId).status, 'ACCEPTED');
+  assert.equal(commerce.advanceOrder(placed.id, userId).status, 'PREPARING');
+  assert.equal(commerce.advanceOrder(placed.id, userId).status, 'OUT_FOR_DELIVERY');
+  assert.equal(commerce.advanceOrder(placed.id, userId).status, 'DELIVERED');
+});
+
 test('malformed non-string Genie message returns an error response without crashing', async () => {
   const { server } = require('../src/server');
   server.listen(0, '127.0.0.1');
@@ -472,6 +546,19 @@ test('malformed non-string Genie message returns an error response without crash
       body: JSON.stringify({ diet: 'veg', allergens: [], city: 'Bengaluru', budget: 500 }),
     });
     const { token } = await response.json();
+    const mcpList = await fetch(`http://127.0.0.1:${server.address().port}/mcp`, {
+      method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }),
+    });
+    assert.equal(mcpList.status, 200);
+    const listedTools = (await mcpList.json()).result.tools.map((tool) => tool.name);
+    for (const name of ['search_restaurants', 'get_menu', 'add_to_cart', 'view_cart', 'preview_order', 'place_order', 'track_order', 'cancel_order', 'replace_cart']) assert.ok(listedTools.includes(name), `missing MCP tool ${name}`);
+    const mcpSearch = await fetch(`http://127.0.0.1:${server.address().port}/mcp`, {
+      method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'search_restaurants', arguments: { city: 'Bengaluru', limit: 1 } } }),
+    });
+    assert.equal(mcpSearch.status, 200);
+    assert.equal((await mcpSearch.json()).result.isError, undefined);
     const deniedOrigin = await fetch(`http://127.0.0.1:${server.address().port}/api/profile`, { headers: { authorization: `Bearer ${token}`, origin: 'https://not-allowed.example' } });
     assert.equal(deniedOrigin.status, 403);
     const tooLarge = await fetch(`http://127.0.0.1:${server.address().port}/api/genie`, {

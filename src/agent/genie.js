@@ -240,8 +240,10 @@ function createGenie(commerce) {
     if (isYes(normalized) && state.stage === 'add') {
       try {
         const cartTool = state.replaceCart ? 'replace_cart' : 'add_to_cart';
-        if (cartTool === 'replace_cart') commerce.run(cartTool, { old_dish_id: state.replaceDishId, dish_id: state.dishId, quantity: state.quantity || 1, exclude_allergens: state.safetyExclusions || [] }, profile, token);
-        else callMcp(cartTool, { dish_id: state.dishId, quantity: state.quantity || 1, exclude_allergens: state.safetyExclusions || [] }, profile, token);
+        const cartArgs = cartTool === 'replace_cart'
+          ? { old_dish_id: state.replaceDishId, dish_id: state.dishId, quantity: state.quantity || 1, exclude_allergens: state.safetyExclusions || [] }
+          : { dish_id: state.dishId, quantity: state.quantity || 1, exclude_allergens: state.safetyExclusions || [] };
+        callMcp(cartTool, cartArgs, profile, token);
         const preview = callMcp('preview_order', {}, profile, token);
         if (preview.requires_large_order_confirmation) {
           conversations.set(token, { ...state, stage: 'large_confirm' });

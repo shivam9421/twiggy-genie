@@ -5,6 +5,41 @@ const crypto = require('node:crypto');
 const nextRequestAt = new Map();
 const providerCooldownUntil = new Map();
 const intentCache = new Map();
+const usageByModel = new Map();
+
+function addUsage(provider, model, inputTokens, outputTokens) {
+  const key = `${provider}:${model}`;
+  const current = usageByModel.get(key) || { provider, model, requests: 0, input_tokens: 0, output_tokens: 0, usage_reports: 0 };
+  current.requests++;
+  if (Number.isFinite(inputTokens) && Number.isFinite(outputTokens)) {
+    current.input_tokens += inputTokens;
+    current.output_tokens += outputTokens;
+    current.usage_reports++;
+  }
+  usageByModel.set(key, current);
+}
+
+function getUsageSummary() {
+  const models = [...usageByModel.values()].map((item) => ({ ...item }));
+  let estimatedCostUsd = 0;
+  let pricingConfigured = models.length > 0;
+  let allUsageReported = true;
+  for (const item of models) {
+    if (item.usage_reports !== item.requests) allUsageReported = false;
+    const prefix = item.provider === 'gemini' ? 'GEMINI' : 'GROQ';
+    const inputRate = Number(process.env[`${prefix}_INPUT_USD_PER_MILLION_TOKENS`]);
+    const outputRate = Number(process.env[`${prefix}_OUTPUT_USD_PER_MILLION_TOKENS`]);
+    if (!Number.isFinite(inputRate) || !Number.isFinite(outputRate)) pricingConfigured = false;
+    else estimatedCostUsd += (item.input_tokens * inputRate + item.output_tokens * outputRate) / 1_000_000;
+  }
+  return {
+    models,
+    input_tokens: models.reduce((sum, item) => sum + item.input_tokens, 0),
+    output_tokens: models.reduce((sum, item) => sum + item.output_tokens, 0),
+    estimated_cost_usd: pricingConfigured && allUsageReported ? Number(estimatedCostUsd.toFixed(8)) : null,
+    cost_note: !models.length ? 'No hosted AI responses were received.' : !allUsageReported ? 'One or more providers did not return token usage.' : !pricingConfigured ? 'Set GEMINI/GROQ_INPUT_USD_PER_MILLION_TOKENS and GEMINI/GROQ_OUTPUT_USD_PER_MILLION_TOKENS to estimate cost from provider token usage.' : 'Estimated from returned token usage and configured per-million-token rates; provider billing may differ.',
+  };
+}
 
 function wait(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -61,6 +96,7 @@ function createInterpreter() {
 
   async function geminiRequest(request, model) {
     const response = await paced('gemini', model, () => gemini.models.generateContent({ ...request, model }));
+    addUsage('gemini', model, Number(response.usageMetadata?.promptTokenCount), Number(response.usageMetadata?.candidatesTokenCount));
     return { provider: 'gemini', response };
   }
 
@@ -102,6 +138,7 @@ function createInterpreter() {
         name: call.function?.name,
         args: JSON.parse(call.function?.arguments || '{}'),
       }));
+      addUsage('groq', groqModel, Number(result.usage?.prompt_tokens), Number(result.usage?.completion_tokens));
       return { provider: 'groq', text: message.content || '', functionCalls };
     });
   }
@@ -196,4 +233,4 @@ function createInterpreter() {
   return { interpret, search };
 }
 
-module.exports = { createInterpreter };
+module.exports = { createInterpreter, getUsageSummary };

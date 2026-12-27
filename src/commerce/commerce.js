@@ -13,6 +13,14 @@ function createCommerce() {
   const favorites = new Map(state.favorites || []);
   const userIdsByToken = new Map((state.users || []).map(([token, profile]) => [token, profile.user_id || token]));
   let migratedStableOwnership = false;
+  const stableCarts = new Map();
+  for (const [oldOwner, items] of carts.entries()) {
+    const owner = userIdsByToken.get(oldOwner) || oldOwner;
+    stableCarts.set(owner, [...(stableCarts.get(owner) || []), ...(Array.isArray(items) ? items : [])]);
+    if (owner !== oldOwner) migratedStableOwnership = true;
+  }
+  carts.clear();
+  for (const [owner, items] of stableCarts.entries()) carts.set(owner, items);
   for (const [orderId, order] of orders.entries()) {
     if (!order.user_id) {
       order.user_id = userIdsByToken.get(order.token) || `legacy:${order.token}`;
@@ -95,8 +103,9 @@ function createCommerce() {
   }
 
   function run(name, args = {}, profile, token, context = {}) {
-    const cart = carts.get(token) || [];
-    carts.set(token, cart);
+    const cartOwnerId = userIdFor(profile, token);
+    const cart = carts.get(cartOwnerId) || [];
+    carts.set(cartOwnerId, cart);
     switch (name) {
       case 'search_restaurants':
         const excludedAllergens = args.exclude_allergens == null ? [] : normalizeAllergens(args.exclude_allergens);
